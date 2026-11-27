@@ -1,0 +1,52 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arena Multiplayer</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+    <main id="menu-screen">
+        <h1>ARENA MULTIPLAYER</h1>
+
+        <p>
+            Explora la ciudad, consigue dinero y juega con tus amigos.
+        </p>
+
+        <div class="menu-buttons">
+            <button id="solo-btn">Jugar solo</button>
+            <button id="create-room-btn">Crear sala</button>
+            <button id="join-room-btn">Unirse a una sala</button>
+            <button id="customize-btn">Personalizar personaje</button>
+        </div>
+
+        <section id="room-panel" hidden>
+            <h2>Unirse a una sala</h2>
+
+            <input
+                id="room-code"
+                placeholder="Código de la sala"
+            >
+
+            <button id="join-room-confirm">Entrar</button>
+            <button id="back-menu-btn">Volver</button>
+        </section>
+    </main>
+
+    <main id="game-screen" hidden>
+        <div id="game-hud">
+            <span id="money-display">$0</span>
+        </div>
+
+        <canvas id="game-canvas"></canvas>
+    </main>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script type="module" src="game.js"></script>
+
+</body>
+</html>
