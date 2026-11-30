@@ -81,12 +81,12 @@ const ICON_STYLE = {
     "bank": ["B", "#d4af37"], "guns": ["A", "#e07b2a"], "police": ["P", "#2f6fdc"],
     "hospital": ["H", "#d94141"], "atm": ["$", "#8e6bd8"], "gas": ["Gs", "#3aa655"],
     "prop": ["★", "#7f8c99"], "mission": ["!", "#ffd23f"], "club18": ["18", "#e91e63"],
-    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"], "amigo": ["?", "#9c69c9"]
+    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"], "amigo": ["?", "#9c69c9"], "nest": ["⌖", "#5a7a3a"]
 };
 const ICON_NAMES = {
     "24h": "Tienda 24H", "super": "Supermercado", "jewel": "Joyería", "bank": "Banco",
     "guns": "Armería", "police": "Policía", "hospital": "Hospital", "atm": "Cajero automático",
-    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar", "amigo": "¿Quién será? (alguien dormido en la calle)"
+    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar", "amigo": "¿Quién será? (alguien dormido en la calle)", "nest": "Mirador de francotirador"
 };
 
 const SHIRTS = [0xe6ad37, 0xd84e4e, 0x4185d8, 0x42a477, 0x9c69c9, 0xe58b39, 0xf0f0f0, 0xb64b75, 0x2e2e3a];
@@ -888,6 +888,25 @@ function pointBlocked(x, z, y) {
     return forColliders(x - 0.001, x + 0.001, z - 0.001, z + 0.001, (c) => c.move && y < c.maxY && y > c.minY);
 }
 
+// Bala contra un auto: caja girada con la forma real (carrocería + cabina), no la caja grande
+const _carBox = { minX: 0, maxX: 0, minY: 0, shootY: 0, minZ: 0, maxZ: 0 };
+function rayCar(o, d, car) {
+    const h = car.heading, co = Math.cos(h), si = Math.sin(h);
+    const wx = o.x - car.x, wz = o.z - car.z;
+    const lx = wx * co - wz * si, lz = wx * si + wz * co;
+    const ldx = d.x * co - d.z * si, ldz = d.x * si + d.z * co;
+    const k = CAR_KINDS[car.kind] || CAR_KINDS.car;
+    const B = _carBox;
+    let best = null;
+    B.minX = -k.hw * 0.92; B.maxX = k.hw * 0.92; B.minZ = -k.hl * 0.97; B.maxZ = k.hl * 0.97; B.minY = 0.25; B.shootY = k.top * 0.62;
+    let t = rayAABB(lx, o.y, lz, ldx, d.y, ldz, B);
+    if (t !== null) best = t;
+    B.minX = -k.hw * 0.78; B.maxX = k.hw * 0.78; B.minZ = -k.hl * 0.5; B.maxZ = k.hl * 0.42; B.minY = k.top * 0.6; B.shootY = k.top * 0.92;
+    t = rayAABB(lx, o.y, lz, ldx, d.y, ldz, B);
+    if (t !== null && (best === null || t < best)) best = t;
+    return best;
+}
+
 function rayAABB(ox, oy, oz, dx, dy, dz, c) {
     let tmin = 0, tmax = Infinity, t1, t2, s;
     if (Math.abs(dx) < 1e-9) { if (ox < c.minX || ox > c.maxX) return null; }
@@ -937,7 +956,7 @@ function wallDistance(o, d, max) {
     const ex = o.x + d.x * max, ez = o.z + d.z * max;
     forColliders(Math.min(o.x, ex), Math.max(o.x, ex), Math.min(o.z, ez), Math.max(o.z, ez), (c) => {
         if (!c.shoot) return false;
-        const t = rayAABB(o.x, o.y, o.z, d.x, d.y, d.z, c);
+        const t = c.carRef ? rayCar(o, d, c.carRef) : rayAABB(o.x, o.y, o.z, d.x, d.y, d.z, c);
         if (t !== null && t < tw) { tw = t; lastRayCollider = c; }
         return false;
     });
@@ -4600,13 +4619,17 @@ function createBank() {
         for (let x = -58.9; x <= -21.1; x += 0.28) sp.push(P(UNIT_BOX, 0x8a5a36, x, F2_Y / 2 - 0.2, -55.2, 0, 0, 0, 0.12, F2_Y - 0.6, 0.12));
         // tiras LED del techo
         const lp = [];
-        for (let z = -52; z <= -27; z += 4) lp.push(P(UNIT_BOX, 0xf4f8ff, -40, F2_Y - 0.43, z, 0, 0, 0, 34, 0.03, 0.12));
+        for (let z = -52; z <= -27; z += 4) lp.push(P(UNIT_BOX, 0xf4f8ff, -41.6, F2_Y - 0.43, z, 0, 0, 0, 31, 0.03, 0.12));
         for (let z = -52; z <= -27; z += 4) lp.push(P(UNIT_BOX, 0xf4f8ff, -40, TOP - 0.53, z, 0, 0, 0, 34, 0.03, 0.12));
         lp.push(P(UNIT_BOX, 0x5ff2ff, -40, 0.03, -44.95, 0, 0, 0, 24, 0.02, 0.04));
-        const ceil = new THREE.Mesh(new THREE.PlaneGeometry(38.6, 30.6), mat(0xf7f7f5, { roughness: 0.9 }));
-        ceil.rotation.x = Math.PI / 2;
-        ceil.position.set(-40, F2_Y - 0.41, -40);
-        scene.add(ceil);
+        // techo de la planta baja (con hueco arriba de la rampa al segundo piso)
+        const ceilM = mat(0xf7f7f5, { roughness: 0.9 });
+        for (const [cx, cz, w, d] of [[-42.35, -40, 33.9, 30.6], [-23.05, -51.65, 4.7, 7.3], [-23.05, -26.35, 4.7, 3.3]]) {
+            const ceil = new THREE.Mesh(new THREE.PlaneGeometry(w, d), ceilM);
+            ceil.rotation.x = Math.PI / 2;
+            ceil.position.set(cx, F2_Y - 0.41, cz);
+            scene.add(ceil);
+        }
         scene.add(new THREE.Mesh(mergeParts(sp), vcMat));
         scene.add(new THREE.Mesh(mergeParts(lp), vcGlow));
         wb(-40, F2_Y / 2 - 0.2, -55.32, 38, F2_Y - 0.6, 0.06, oak, false);
@@ -4758,17 +4781,298 @@ function createBank() {
     wb(-40, BASE_Y + 1.8, -55.15, 38, 3.6, 0.4, interiorMat("deposit"), false);
     for (const dx of [-50, -30]) wb(dx, BASE_Y + 1.8, -24.85, 14, 3.6, 0.4, interiorMat("deposit"), false);
 
-    bankVault = { open: false, doorCol, hinge, bomb: null, piles };
+    bankVault = { open: false, doorCol, hinge, bomb: null, piles, gateOpen: false, drill: null };
     interactables.push({
         pos: v3(-40, 0, -45.2), y: BASE_Y, r: 3,
         prompt: () => {
-            if (bankVault.open) return null;
-            if (bankVault.bomb) return "¡Aléjate! La carga va a explotar";
-            if (inv.bombs <= 0) return "Bóveda cerrada: necesitas una carga explosiva (cómprala en la Armería)";
-            return "E: Colocar la carga explosiva en la bóveda";
+            const v = bankVault;
+            if (v.open) return null;
+            if (v.bomb) return "¡Aléjate! La carga va a explotar";
+            if (v.drill) return v.drill.jam ? "E: arreglar el taladro" : "Taladrando… " + Math.floor(v.drill.p * 100) + "% (vigila a los guardias)";
+            if (inv.drill > 0) return "E: poner el taladro en la bóveda (silencioso)" + (inv.bombs > 0 ? " · B: carga explosiva (avisa a la policía)" : "");
+            if (inv.bombs > 0) return "E: colocar la carga explosiva (avisa a la policía)";
+            return "Bóveda cerrada: necesitas un taladro (en el golpe) o una carga explosiva (Armería)";
         },
-        use: () => plantBomb()
+        use: () => {
+            const v = bankVault;
+            if (v.open || v.bomb) return;
+            if (v.drill) { if (v.drill.jam) { v.drill.jam = false; mechClick(1400, 0.3); mechClick(900, 0.3, 0.2, 0.05); toast("🔧 Taladro arreglado", 1.5); } return; }
+            if (inv.drill > 0) placeDrill(); else plantBomb();
+        }
     });
+    createBankExtras(shop, staffAt, wb, steel, dark, goldM, cashM, concrete);
+}
+
+// ---------- extras del banco: clientes, tarjeta del gerente, reja, taladro y un sótano con más vida ----------
+function createBankExtras(shop, staffAt, wb, steel, dark, goldM, cashM, concrete) {
+    // clientes en la fila y en la sala de espera (también son rehenes)
+    const shirts = [0x2f6fdc, 0xd84e4e, 0x42a477, 0xe6ad37];
+    [[-40, -36.6, Math.PI], [-40, -35.4, Math.PI], [-51.5, -31.4, 0.3], [-29, -32.2, -0.4]].forEach(([x, z, ry], i) => staffAt(x, z, ry, { shirt: shirts[i] }));
+    // tarjeta del gerente en su escritorio (segundo piso)
+    const card = new THREE.Mesh(boxGeo(0.09, 0.01, 0.055), mat(0x1d6fd6, { metalness: 0.3 }));
+    card.position.set(-49.6, F2_Y + 0.79, -45.9);
+    card.rotation.y = 0.4;
+    scene.add(card);
+    const cardGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture(), color: 0x4aa8ff, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    cardGlow.scale.setScalar(0.35);
+    card.add(cardGlow);
+    bankVault.card = card;
+    interactables.push({
+        pos: v3(-49.8, 0, -44.9), y: F2_Y, r: 2.2,
+        prompt: () => card.visible ? "E: tomar la tarjeta del gerente" : null,
+        use: () => { if (!card.visible) return; card.visible = false; inv.bankCard = 1; toast("💳 Tienes la tarjeta del gerente: abre la reja del sótano", 3); tone(1200, 0.08, 0.05, "sine"); }
+    });
+    // reja con lector de tarjeta frente a la bóveda
+    const bars = [];
+    const barC = 0x3a3d42;
+    const runBars = (x0, z0, x1, z1) => {
+        const len = Math.hypot(x1 - x0, z1 - z0), n = Math.ceil(len / 0.16);
+        for (let i = 0; i <= n; i++) { const t = i / n; bars.push(P(UNIT_CYL, barC, x0 + (x1 - x0) * t, BASE_Y + 1.7, z0 + (z1 - z0) * t, 0, 0, 0, 0.025, 3.4, 0.025)); }
+        for (const y of [0.1, 1.7, 3.3]) bars.push(P(UNIT_BOX, barC, (x0 + x1) / 2, BASE_Y + y, (z0 + z1) / 2, 0, Math.atan2(x1 - x0, z1 - z0) - Math.PI / 2, 0, len, 0.08, 0.08));
+    };
+    runBars(-45, -43.6, -42, -43.6);
+    runBars(-38, -43.6, -35, -43.6);
+    runBars(-45, -43.6, -45, -46.4);
+    runBars(-35, -43.6, -35, -46.4);
+    const bm = new THREE.Mesh(mergeParts(bars), vcMat);
+    scene.add(bm);
+    const gate = new THREE.Group();
+    const gp = [];
+    for (let i = 0; i <= 24; i++) gp.push(P(UNIT_CYL, barC, -42 + i * (4 / 24), BASE_Y + 1.7, -43.6, 0, 0, 0, 0.025, 3.4, 0.025));
+    for (const y of [0.1, 1.7, 3.3]) gp.push(P(UNIT_BOX, barC, -40, BASE_Y + y, -43.6, 0, 0, 0, 4, 0.08, 0.08));
+    gate.add(new THREE.Mesh(mergeParts(gp), vcMat));
+    scene.add(gate);
+    const cols = [
+        addCollider(-45, -42, -43.7, -43.5, BASE_Y + 3.4, { minY: BASE_Y, shoot: false }),
+        addCollider(-38, -35, -43.7, -43.5, BASE_Y + 3.4, { minY: BASE_Y, shoot: false }),
+        addCollider(-45.1, -44.9, -46.4, -43.6, BASE_Y + 3.4, { minY: BASE_Y, shoot: false }),
+        addCollider(-35.1, -34.9, -46.4, -43.6, BASE_Y + 3.4, { minY: BASE_Y, shoot: false })
+    ];
+    const gateCol = addCollider(-42, -38, -43.7, -43.5, BASE_Y + 3.4, { minY: BASE_Y, shoot: false });
+    const reader = new THREE.Group();
+    reader.add(new THREE.Mesh(boxGeo(0.18, 0.28, 0.06), mat(0x1c1c1c)));
+    const led = new THREE.Mesh(boxGeo(0.06, 0.03, 0.02), basic(0xff2020));
+    led.position.set(0, 0.09, 0.035);
+    reader.add(led);
+    reader.position.set(-37.5, BASE_Y + 1.35, -43.45);
+    scene.add(reader);
+    Object.assign(bankVault, { gate, gateCol: [gateCol], gateLed: led });
+    interactables.push({
+        pos: v3(-37.6, 0, -42.6), y: BASE_Y, r: 2.2,
+        prompt: () => bankVault.gateOpen ? null : inv.bankCard ? "E: pasar la tarjeta del gerente" : "Reja cerrada: necesitas la tarjeta del gerente (está en el segundo piso)",
+        use: () => {
+            if (bankVault.gateOpen || !inv.bankCard) return;
+            bankVault.gateOpen = true;
+            gateCol.on = false;
+            led.material = basic(0x20ff60);
+            tone(1500, 0.08, 0.05, "sine"); tone(1900, 0.1, 0.05, "sine", 0.1);
+            mechClick(700, 0.3, 0.2, 0.08);
+            netEmit("bankGate", {});
+        }
+    });
+    // ----- sótano con más detalle -----
+    const B = BASE_Y, dp = [], gl = [];
+    // franjas amarillas en el piso y cinta de seguridad alrededor de la bóveda
+    for (const x of [-46, -34]) dp.push(P(UNIT_BOX, 0xf2c200, x, B + 0.012, -35, 0, 0, 0, 0.15, 0.02, 20));
+    for (let i = 0; i < 12; i++) dp.push(P(UNIT_BOX, i % 2 ? 0x161616 : 0xf2c200, -42.6 + i * 0.47, B + 0.013, -43.3, 0, 0, 0, 0.47, 0.02, 0.3));
+    // zoclo oscuro en las paredes
+    dp.push(P(UNIT_BOX, 0x3b3e44, -59.35, B + 0.6, -36, 0, 0, 0, 0.1, 1.2, 21));
+    dp.push(P(UNIT_BOX, 0x3b3e44, -20.65, B + 0.6, -36, 0, 0, 0, 0.1, 1.2, 21));
+    // tubos y charolas de cables en el techo
+    for (const [z, c, r] of [[-28.5, 0x9aa0a6, 0.12], [-29.1, 0xb8322e, 0.08], [-41.5, 0x9aa0a6, 0.14], [-42.2, 0x2e7d32, 0.07]]) dp.push(P(UNIT_CYL, c, -40, -0.9, z, 0, 0, Math.PI / 2, r, 38, r));
+    dp.push(P(UNIT_BOX, 0x6b7077, -40, -0.75, -35, 0, 0, 0, 38, 0.05, 0.5));
+    for (let x = -56; x <= -24; x += 4) dp.push(P(UNIT_BOX, 0x6b7077, x, -0.62, -35, 0, 0, 0, 0.05, 0.25, 0.05));
+    // lámparas de pared
+    for (const x of [-52, -44, -36, -28]) { dp.push(P(UNIT_BOX, 0x2b2d31, x, B + 3.6, -46.32, 0, 0, 0, 0.6, 0.18, 0.12)); gl.push(P(UNIT_BOX, 0xfff0c8, x, B + 3.55, -46.25, 0, 0, 0, 0.5, 0.06, 0.04)); }
+    // mesa de seguridad con monitores
+    dp.push(P(UNIT_BOX, 0x4a4d52, -27, B + 0.75, -29.5, 0, 0, 0, 2.8, 0.06, 1.1));
+    dp.push(P(UNIT_BOX, 0x3a3d42, -27, B + 0.38, -29.9, 0, 0, 0, 2.6, 0.74, 0.08));
+    for (const x of [-28, -27, -26]) { dp.push(P(UNIT_BOX, 0x151515, x, B + 1.15, -29.85, 0, 0, 0, 0.8, 0.5, 0.05)); gl.push(P(UNIT_BOX, x === -27 ? 0x5ad1ff : 0x7dffb0, x, B + 1.15, -29.82, 0, 0, 0, 0.72, 0.42, 0.01)); }
+    scene.add(furnitureChair(-27, B, -28.6, 0));
+    // carritos de dinero
+    for (const [x, z] of [[-50.5, -29.5], [-48.6, -29.2], [-31, -45]]) {
+        dp.push(P(UNIT_BOX, 0x9aa0a6, x, B + 0.75, z, 0, 0, 0, 1.2, 0.05, 0.7));
+        dp.push(P(UNIT_BOX, 0x9aa0a6, x, B + 0.25, z, 0, 0, 0, 1.2, 0.05, 0.7));
+        for (const [ox, oz] of [[-0.55, -0.3], [0.55, -0.3], [-0.55, 0.3], [0.55, 0.3]]) { dp.push(P(UNIT_CYL, 0x9aa0a6, x + ox, B + 0.5, z + oz, 0, 0, 0, 0.02, 0.55, 0.02)); dp.push(P(UNIT_SPH, 0x1a1a1a, x + ox, B + 0.07, z + oz, 0, 0, 0, 0.07, 0.07, 0.07)); }
+        for (let i = 0; i < 6; i++) dp.push(P(UNIT_BOX, 0x7ea36a, x - 0.4 + (i % 3) * 0.4, B + 0.86 + Math.floor(i / 3) * 0.13, z - 0.12 + (i % 2) * 0.24, 0, 0, 0, 0.32, 0.12, 0.16));
+    }
+    // estantes con bolsas de valores
+    for (const z of [-30, -34, -38]) {
+        for (const y of [0.4, 1.3, 2.2]) dp.push(P(UNIT_BOX, 0x6b7077, -58.6, B + y, z, 0, 0, 0, 0.9, 0.05, 2.6));
+        for (const dz of [-1.25, 1.25]) dp.push(P(UNIT_BOX, 0x4a4d52, -58.6, B + 1.3, z + dz, 0, 0, 0, 0.9, 2.6, 0.05));
+        for (const y of [0.4, 1.3, 2.2]) for (let k = 0; k < 4; k++) dp.push(P(UNIT_SPH, k % 2 ? 0x4b5a3a : 0x5a5045, -58.6, B + y + 0.28, z - 0.9 + k * 0.6, 0, 0, 0, 0.28, 0.25, 0.24));
+    }
+    // mesa de conteo con máquina contadora de billetes
+    dp.push(P(UNIT_BOX, 0xd8d4c8, -33, B + 0.8, -38, 0, 0, 0, 2.2, 0.06, 1.0));
+    for (const [ox, oz] of [[-1, -0.4], [1, -0.4], [-1, 0.4], [1, 0.4]]) dp.push(P(UNIT_BOX, 0x6b7077, -33 + ox, B + 0.4, -38 + oz, 0, 0, 0, 0.06, 0.8, 0.06));
+    dp.push(P(UNIT_BOX, 0x2b2d31, -33.5, B + 1.0, -38, 0, 0, 0, 0.45, 0.32, 0.4));
+    for (let i = 0; i < 5; i++) dp.push(P(UNIT_BOX, 0x7ea36a, -32.6 + (i % 3) * 0.3, B + 0.9 + Math.floor(i / 3) * 0.1, -38.2 + (i % 2) * 0.3, 0, (i % 3) * 0.3, 0, 0.26, 0.09, 0.13));
+    // marco con franjas de peligro alrededor de la puerta de la bóveda
+    for (let i = 0; i < 14; i++) {
+        const c = i % 2 ? 0x161616 : 0xf2c200;
+        dp.push(P(UNIT_BOX, c, -42.35, B + 0.2 + i * 0.4, -46.35, 0, 0, 0, 0.3, 0.4, 0.1));
+        dp.push(P(UNIT_BOX, c, -37.65, B + 0.2 + i * 0.4, -46.35, 0, 0, 0, 0.3, 0.4, 0.1));
+    }
+    // cámaras de seguridad en las esquinas
+    for (const [x, z, ry] of [[-58.8, -25.5, -0.7], [-21.2, -25.5, 0.7], [-21.2, -45.8, 2.4]]) {
+        dp.push(P(UNIT_BOX, 0xe8e8e8, x, -1.0, z, 0, ry, 0, 0.18, 0.18, 0.45));
+        gl.push(P(UNIT_BOX, 0xff2020, x + Math.sin(ry) * -0.25, -1.0, z + Math.cos(ry) * -0.25, 0, ry, 0, 0.04, 0.04, 0.02));
+    }
+    // dentro de la bóveda: lingotes en anaqueles, bolsas con dinero y luces
+    for (const x of [-57.5, -22.5]) for (const y of [0.9, 1.8, 2.7]) {
+        dp.push(P(UNIT_BOX, 0x8d9096, x, B + y, -51.2, 0, 0, 0, 1.4, 0.06, 6));
+        for (let k = 0; k < 10; k++) dp.push(P(UNIT_BOX, 0xd4af37, x - 0.3 + (k % 2) * 0.6, B + y + 0.09, -53.8 + k * 0.55, 0, 0, 0, 0.45, 0.12, 0.22));
+    }
+    for (const [x, z] of [[-40, -51], [-44, -50], [-36, -50.4]]) {
+        dp.push(P(UNIT_SPH, 0x5a5045, x, B + 0.4, z, 0, 0, 0, 0.45, 0.4, 0.4));
+        dp.push(P(UNIT_CYL, 0x3b342c, x, B + 0.82, z, 0, 0, 0, 0.1, 0.12, 0.1));
+        gl.push(P(UNIT_BOX, 0x7ea36a, x + 0.2, B + 0.75, z - 0.35, 0, 0.3, 0, 0.3, 0.06, 0.14));
+    }
+    for (const x of [-52, -40, -28]) gl.push(P(UNIT_BOX, 0xfff3d0, x, -0.62, -51, 0, 0, 0, 5, 0.04, 0.25));
+    const dm = new THREE.Mesh(mergeParts(dp), vcMat);
+    dm.castShadow = true; dm.receiveShadow = true;
+    scene.add(dm);
+    scene.add(new THREE.Mesh(mergeParts(gl), vcGlow));
+    // colisiones de lo nuevo
+    addCollider(-28.4, -25.6, -30.1, -28.9, B + 1.0, { minY: B });
+    addCollider(-34.1, -31.9, -38.5, -37.5, B + 1.2, { minY: B });
+    addCollider(-59.1, -58.1, -39.4, -28.6, B + 2.6, { minY: B });
+    const vs = makeSign("BÓVEDA", 0x1d1f24, 3.4);
+    vs.position.set(-40, B + 5.0, -46.38);
+    scene.add(vs);
+    // techo del sótano: concreto (antes se veía la madera del piso de arriba)
+    const ceilM = mat(0x8e9196, { roughness: 0.95 });
+    for (const [cx, cz, w, d] of [[-37.8, -40, 34.4, 30.8], [-57.2, -50.7, 4.4, 9.4], [-57.2, -26.3, 4.4, 3.4]]) {
+        const c = new THREE.Mesh(new THREE.PlaneGeometry(w, d), ceilM);
+        c.rotation.x = Math.PI / 2;
+        c.position.set(cx, -0.42, cz);
+        scene.add(c);
+    }
+    const lightV = new THREE.PointLight(0xffe2a8, 18, 16, 1.6);
+    lightV.position.set(-40, B + 4.5, -51);
+    scene.add(lightV);
+}
+
+// ---------- miradores para francotiradores cerca del banco ----------
+// Andamios de 11 m con costales de arena: desde arriba cuidas la entrada mientras tu banda roba.
+function createSniperNests() {
+    const H = 11;
+    for (const [x, z, ry] of [[-70, -5, -0.6], [-10, -5, 0.6]]) {
+        const parts = [], pole = 0x8a8f96, wood = 0x9a7650;
+        for (const [ox, oz] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) parts.push(P(UNIT_CYL, pole, x + ox, H / 2, z + oz, 0, 0, 0, 0.06, H, 0.06));
+        for (let y = 2; y < H; y += 2.2) {
+            for (const [ox, oz, w, d] of [[0, -1.5, 3, 0.06], [0, 1.5, 3, 0.06], [-1.5, 0, 0.06, 3], [1.5, 0, 0.06, 3]]) parts.push(P(UNIT_BOX, pole, x + ox, y, z + oz, 0, 0, 0, w, 0.06, d));
+            parts.push(P(UNIT_BOX, pole, x, y + 1.1, z - 1.5, 0, 0, 0.62, 3.6, 0.05, 0.05));
+            parts.push(P(UNIT_BOX, pole, x - 1.5, y + 1.1, z, 0.62, 0, 0, 0.05, 0.05, 3.6));
+        }
+        parts.push(P(UNIT_BOX, wood, x, H - 0.08, z, 0, 0, 0, 3.4, 0.16, 3.4));
+        // escalera (lado de la calle)
+        for (const sx of [-0.3, 0.3]) parts.push(P(UNIT_BOX, 0xd0a020, x + sx, H / 2, z + 1.75, 0, 0, 0, 0.06, H, 0.06));
+        for (let y = 0.4; y < H; y += 0.35) parts.push(P(UNIT_BOX, 0xd0a020, x, y, z + 1.75, 0, 0, 0, 0.6, 0.04, 0.04));
+        // costales de arena alrededor (con hueco para la escalera)
+        for (let i = 0; i < 6; i++) {
+            const t = -1.4 + i * 0.56;
+            parts.push(P(UNIT_SPH, 0xb9a37a, x + t, H + 0.18, z - 1.45, 0, 0, 0, 0.3, 0.17, 0.2));
+            parts.push(P(UNIT_SPH, 0xb9a37a, x + t + 0.28, H + 0.48, z - 1.45, 0, 0, 0, 0.3, 0.17, 0.2));
+            parts.push(P(UNIT_SPH, 0xb9a37a, x - 1.45, H + 0.18, z + t, 0, 0, 0, 0.2, 0.17, 0.3));
+            parts.push(P(UNIT_SPH, 0xb9a37a, x + 1.45, H + 0.18, z + t, 0, 0, 0, 0.2, 0.17, 0.3));
+        }
+        // caja del rifle
+        parts.push(P(UNIT_BOX, 0x3d4a2f, x + 0.6, H + 0.15, z + 0.4, 0, 0.3, 0, 1.3, 0.25, 0.4));
+        parts.push(P(UNIT_BOX, 0xd0a020, x + 0.6, H + 0.28, z + 0.4, 0, 0.3, 0, 0.3, 0.02, 0.1));
+        const m = new THREE.Mesh(mergeParts(parts), vcMat);
+        m.castShadow = true;
+        scene.add(m);
+        addCollider(x - 1.6, x + 1.6, z - 1.6, z + 1.6, H, { shoot: false });
+        platforms.push({ minX: x - 1.7, maxX: x + 1.7, minZ: z - 1.7, maxZ: z + 1.7, y0: H });
+        addCollider(x - 1.7, x + 1.7, z - 1.75, z - 1.25, H + 0.65, { minY: H, shootY: H + 0.65 });
+        addCollider(x - 1.75, x - 1.25, z - 1.7, z + 1.7, H + 0.4, { minY: H, shootY: H + 0.4 });
+        addCollider(x + 1.25, x + 1.75, z - 1.7, z + 1.7, H + 0.4, { minY: H, shootY: H + 0.4 });
+        mapIcons.push({ x, z, type: "nest" });
+        const nest = { x, z, H, takenAt: -999 };
+        interactables.push({
+            pos: v3(x, 0, z + 2.6), r: 1.8,
+            prompt: () => "E: subir al mirador de francotirador",
+            use: () => { player.position.set(x, H + 0.05, z + 0.6); velocityY = 0; mechClick(900, 0.2); }
+        });
+        interactables.push({
+            pos: v3(x, 0, z + 1.1), y: H, r: 1.0,
+            prompt: () => "E: bajar del mirador",
+            use: () => { player.position.set(x, 0, z + 2.9); velocityY = 0; }
+        });
+        interactables.push({
+            pos: v3(x + 0.6, 0, z + 0.2), y: H, r: 1.4,
+            prompt: () => elapsed - nest.takenAt < 120 ? "Ya tomaste lo de esta caja (vuelve en un rato)" : "E: tomar el rifle de francotirador y balas",
+            use: () => {
+                if (elapsed - nest.takenAt < 120) return;
+                nest.takenAt = elapsed;
+                inv.owned.sniper = true;
+                inv.reserve.sniper = (inv.reserve.sniper || 0) + 20;
+                if (!inv.mag.sniper) inv.mag.sniper = WEAPONS.sniper.mag;
+                mechClick(1500, 0.25); mechClick(2300, 0.25, 0.15);
+                toast("🎯 Rifle de francotirador listo (tecla del arma). Cuida la entrada del banco", 3.5);
+                saveGame();
+            }
+        });
+    }
+}
+
+// ---------- el taladro de la bóveda (silencioso, pero se atora) ----------
+function placeDrill() {
+    const v = bankVault;
+    if (!v || v.open || v.drill || inv.drill <= 0) return;
+    inv.drill--;
+    const g = new THREE.Group();
+    const body = new THREE.Mesh(boxGeo(0.5, 0.45, 0.8), mat(0x1f5fb5, { metalness: 0.3, roughness: 0.5 }));
+    g.add(body);
+    const bit = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.03, 0.6, 10), mat(0xc9ccd1, { metalness: 0.9, roughness: 0.25 }));
+    bit.rotation.x = Math.PI / 2; bit.position.z = -0.65;
+    g.add(bit);
+    for (const [x, ry] of [[-0.35, 0.4], [0.35, -0.4]]) {
+        const leg = new THREE.Mesh(boxGeo(0.06, 1.9, 0.06), mat(0x3a3d42, { metalness: 0.6 }));
+        leg.position.set(x, -1.0, 0.3); leg.rotation.set(-0.25, 0, ry * 0.3); g.add(leg);
+    }
+    const screen = new THREE.Mesh(boxGeo(0.3, 0.16, 0.02), basic(0x3dffb0));
+    screen.position.set(0, 0.1, 0.41);
+    g.add(screen);
+    g.position.set(-40, BASE_Y + 2.1, -45.1);
+    scene.add(g);
+    v.drill = { mesh: g, bit, screen, p: 0, jam: false, jams: [0.33 + Math.random() * 0.1, 0.68 + Math.random() * 0.1], snd: 0 };
+    toast("🔩 Taladro puesto: tarda un rato y a veces se atora (vigila que no te lleguen los guardias)", 4);
+    // los guardias del sótano lo oyen
+    for (const n of npcs) if (n.alive && n.kind === "guard" && n.group.position.y < -2) n.alerted = true;
+    netEmit("drill", {});
+}
+function updateDrill(dt) {
+    const v = bankVault;
+    if (!v || !v.drill) return;
+    const d = v.drill;
+    if (v.open) { scene.remove(d.mesh); v.drill = null; return; }
+    if (!d.jam) {
+        d.p = Math.min(1, d.p + dt / 70);
+        d.bit.rotation.y += dt * 40;
+        d.mesh.position.x = -40 + (Math.random() - 0.5) * 0.008;
+        if (d.jams.length && d.p >= d.jams[0]) {
+            d.jams.shift(); d.jam = true;
+            toast("⚠ ¡El taladro se atoró! Ve a arreglarlo (E)", 3);
+            tone(220, 0.4, 0.06, "square");
+        }
+        d.snd -= dt;
+        if (d.snd <= 0 && actx) {
+            d.snd = 0.12;
+            const b = spatialBus(d.mesh.position, 45, 0.7);
+            if (b) { noiseHit(b.t0, 0.14, 0.25, "bandpass", 2600, 3, b.in); thump(b.t0, 180, 150, 0.12, 0.06, b.in); }
+        }
+        if (Math.random() < dt * 20) burst(v3(-40, BASE_Y + 2.1, -45.75), 0xffc060, 2, 2, 0.02, 0.2, 0.5);
+    }
+    d.screen.material.color.setHex(d.jam ? (Math.floor(elapsed * 4) % 2 ? 0xff2020 : 0x400000) : 0x3dffb0);
+    if (d.p >= 1) {
+        v.open = true;
+        v.doorCol.on = false;
+        netEmit("vault", {});
+        mechClick(500, 0.5, 0, 0.1); thump(actx ? actx.currentTime : 0, 120, 60, 0.4, 0.5);
+        toast("🔓 ¡La bóveda está abierta! Sin explosiones, sin alarma", 4);
+    }
 }
 
 // =====================================================================
@@ -5211,6 +5515,7 @@ function makeCar(x, z, heading, color, kind, model) {
     placeCar(c);
     if (worldBuilding) c.wid = worldCarSeq++;
     else if (!makingPuppet) c.nid = ++netSeq;
+    c.col.carRef = c;
     cars.push(c);
     setCarMoving(c, false);
     return c;
@@ -7342,6 +7647,7 @@ function createCity() {
 
     // ----- lugares importantes, repartidos por toda la ciudad -----
     createBank();
+    createSniperNests();
     const shopAt = (type, name, bx, bz, side, off, w, d, h, color, signColor, setback) => {
         const s = blockSlot(bx, bz, side, off, d, setback);
         return createShop({ type, name, x: s.x, z: s.z, rot: s.rot, w, d, h, hi: 5, color, signColor });
@@ -7592,10 +7898,10 @@ function spawnPedestrian(initial) {
 function maintainPedestrians(dt) {
     pedTimer -= dt;
     if (pedTimer > 0) return;
-    pedTimer = 0.8;
+    pedTimer = 0.3;
     let count = 0;
     for (const n of npcs) if (n.kind === "civilian" && n.alive) count++;
-    if (count < 60) spawnPedestrian(false);
+    if (count < [60, 85, 100][quality] ) spawnPedestrian(false);
 }
 
 // Levanta las manos (cuando le apuntas). Si estaba llamando a la policía, suelta el teléfono.
@@ -8229,6 +8535,24 @@ function findCover(n, T) {
     const ideal = n.kind === "fbi" ? 20 : 15;
     forColliders(p.x - 16, p.x + 16, p.z - 16, p.z + 16, (c) => {
         if (!c.move || c.maxY < 1.1 || c.minY > p.y + 0.5 || c.maxY - c.minY > 200) return false;
+        if (c.carRef) {
+            // detrás de un auto: se pone pegado al costado real del auto, del lado contrario a ti
+            const car = c.carRef, k = CAR_KINDS[car.kind] || CAR_KINDS.car;
+            const h = car.heading, co = Math.cos(h), si = Math.sin(h);
+            const tx = T.x - car.x, tz = T.z - car.z;
+            const lx = tx * co - tz * si, lz = tx * si + tz * co;   // dónde estás tú visto desde el auto
+            const side = Math.abs(lx) / k.hw > Math.abs(lz) / k.hl ? [-(Math.sign(lx) || 1) * (k.hw + 0.55), THREE.MathUtils.clamp(-lz * 0.2, -k.hl * 0.6, k.hl * 0.6)] : [THREE.MathUtils.clamp(-lx * 0.2, -k.hw * 0.5, k.hw * 0.5), -(Math.sign(lz) || 1) * (k.hl + 0.55)];
+            const x = car.x + side[0] * co + side[1] * si, z = car.z - side[0] * si + side[1] * co;
+            const inBox = x > c.minX - 0.3 && x < c.maxX + 0.3 && z > c.minZ - 0.3 && z < c.maxZ + 0.3;
+            if (!inBox) {
+                const dSelf = Math.hypot(x - p.x, z - p.z), dT = Math.hypot(x - T.x, z - T.z);
+                if (dSelf < 16 && dT > 7 && dT < ideal + 14 && !hitsCollider(x, z, p.y + 0.05, 0.3, 1.9, null)) {
+                    const score = dSelf + Math.abs(dT - ideal) * 0.6;
+                    if (score < bestScore) { bestScore = score; best = { x, z, cx: car.x, cz: car.z }; }
+                }
+                return false;
+            }
+        }
         const pts = [
             [c.minX - 0.9, c.minZ - 0.9], [c.maxX + 0.9, c.minZ - 0.9], [c.minX - 0.9, c.maxZ + 0.9], [c.maxX + 0.9, c.maxZ + 0.9],
             [THREE.MathUtils.clamp(p.x, c.minX, c.maxX), c.minZ - 0.9], [THREE.MathUtils.clamp(p.x, c.minX, c.maxX), c.maxZ + 0.9],
@@ -8297,7 +8621,7 @@ function updateCop(n, dt, dx, dz, dist) {
         if (n.sees && !was) { n.thinkT = 0; if (Math.random() < 0.5) copShout(); }
     }
     if (n.sees) { lastSeenAt = elapsed; lastKnown.set(T.x, T.y, T.z); }
-    if (n.reloadT > 0) { n.reloadT -= dt; n.crouchTarget = 1; }
+    if (n.reloadT > 0) { n.reloadT -= dt; if (n.state === "cover" && n.cover) n.crouchTarget = 1; }
     if (n.suppressT > 0) n.suppressT -= dt;
 
     const range = n.kind === "fbi" ? 34 : (n.kind === "swat" ? 28 : 24);
@@ -8356,11 +8680,11 @@ function updateCop(n, dt, dx, dz, dist) {
             if (n.suppressT > 0 || n.reloadT > 0) { n.peek = false; n.peekT = Math.max(n.peekT, 0.6); }
             else if (n.peekT <= 0) { n.peek = !n.peek; n.peekT = n.peek ? rnd(1.2, 2.4) : rnd(0.8, 1.6); }
             if (n.peek) {
-                // si no ves al jugador de pie, da un paso al lado
+                // sale de lado (de pie) para dispararte y luego regresa a cubrirse
                 const px = T.x - cv.cx, pz = T.z - cv.cz;
                 const l = Math.hypot(px, pz) || 1;
-                const sx = cv.x - pz / l * 1.4 * n.peekSide, sz = cv.z + px / l * 1.4 * n.peekSide;
-                if (!n.sees) moveNpcToward(n, sx, sz, dt, 2.5);
+                const sx = cv.x - pz / l * 1.6 * n.peekSide, sz = cv.z + px / l * 1.6 * n.peekSide;
+                if (Math.hypot(sx - p.x, sz - p.z) > 0.3 && !n.sees) moveNpcToward(n, sx, sz, dt, 3.2);
                 else n.walking = false;
                 aim = true;
                 if (n.sees) copFire(n, dt, dist);
@@ -8380,7 +8704,8 @@ function updateCop(n, dt, dx, dz, dist) {
             n.run = false;
             aim = n.sees;
             if (n.sees) copFire(n, dt, dist);
-            if (n.suppressT > 0) n.crouchTarget = 0.6;
+            // bajo fuego en campo abierto: busca dónde cubrirse (ya no se agacha en medio de la calle)
+            if (n.suppressT > 0 && n.thinkT > 0.4) n.thinkT = 0.4;
         }
     }
     if (aim) turnTo(n.group, yawTo(dx, dz), Math.min(1, dt * 10));
@@ -8413,7 +8738,7 @@ function updateNpcs(dt) {
             continue;
         }
 
-        g.visible = dist < 170;
+        g.visible = dist < (n.kind === "civilian" ? 115 : 170);
         let up = 0, fwd = 0, moving = false, call = 0;
         n.run = false;
 
@@ -8453,6 +8778,11 @@ function updateNpcs(dt) {
                 if (n.handsT > 0) n.handsT -= dt;
                 n.giveP = (n.giveP || 0) + dt / 1.35;
                 turnTo(g, yawTo(dx, dz), k);
+            } else if (n.subdued) {
+                // agachado con las manos en la cabeza: no se mueve ni llama
+                n.giveP = 0;
+                up = 1;
+                n.callT = 0;
             } else if (n.handsT > 0) {
                 n.giveP = 0;
                 n.handsT -= dt;
@@ -8493,7 +8823,7 @@ function updateNpcs(dt) {
         n.callAmt += (call - n.callAmt) * Math.min(1, dt * 8);
         n.moveAmt += ((moving ? 1 : 0) - n.moveAmt) * Math.min(1, dt * 8);
         n.crouch += (n.crouchTarget - n.crouch) * Math.min(1, dt * 8);
-        if (n.kind !== "civilian" && !LAW[n.kind]) n.crouchTarget = 0;
+        if (n.kind !== "civilian" && !LAW[n.kind]) n.crouchTarget = n.subdued ? 1 : 0;
         const runK = n.run || n.fleeT > 0;
         n.phase += dt * (moving ? (runK ? 11 : 6.5) : 0);
         if (dist < 90) {
@@ -8514,8 +8844,16 @@ function updateNpcs(dt) {
 // =====================================================================
 // POLICÍA: alarma, nivel de búsqueda, patrullas, SWAT y FBI
 // =====================================================================
+// ¿La policía está distraída por tu contacto? (solo durante el golpe al banco, mientras no hagas mucho ruido)
+const bankDistracted = () => heist && heist.id === "bank" && heist.distractUntil > elapsed && !heist.loud;
 function triggerAlarm(stars, delay, msg, fromNet) {
     if (dead) return;
+    if (bankDistracted() && !fromNet) {
+        // están ocupados: tardan en llegar y mandan menos patrullas
+        delay = Math.max(delay, heist.distractUntil - elapsed + 20);
+        stars = Math.min(stars, 3);
+        if (msg) msg += " (la policía está ocupada con la distracción)";
+    }
     if (heist && heist.active && heist.hack) { delay *= 2; stars = Math.min(stars, 4); }
     wanted = Math.min(5, Math.max(wanted, stars));
     if (!copsActive) {
@@ -10976,6 +11314,7 @@ function updateHandAction() {
 
 function startShopAlarm(s, msg) {
     if (s.alarmed) return;
+    if (s.type === "bank" && bankDistracted()) return;    // la alarma silenciosa nadie la atiende
     s.alarmed = true;
     s.resetAt = elapsed + 300;
     triggerAlarm(s.cfg.stars, s.cfg.delay, msg);
@@ -10996,6 +11335,7 @@ function updateShopsCore(dt) {
         const b = s.bounds;
         const inside = !vehicle && pp.x > b.minX && pp.x < b.maxX && pp.z > b.minZ && pp.z < b.maxZ && pp.y > b.minY && pp.y < b.maxY;
         if (inside && armedGun()) { s.threatT = 10; if (s.cfg && s.staff.some((n) => n.alive)) startRob(s); }
+        if (inside && armedGun() && s.type === "bank") subdueHostages(s);
         if (inside && s.rob) robHudShop = s;
         updateStealth(s, dt, inside);
         if (s.threatT > 0) s.threatT -= dt;
@@ -11085,7 +11425,7 @@ function updateShopsCore(dt) {
         }
         if (s.threatT > 0 && !s.called && !s.staff.some((n) => n.alive && n.callT > 0)) {
             for (const n of s.staff) {
-                if (!n.alive || n.handsT > 0 || elapsed < n.noCallUntil) continue;
+                if (!n.alive || n.handsT > 0 || n.subdued || elapsed < n.noCallUntil) continue;
                 if (Math.random() < 0.3 * dt) {
                     n.callT = 0.01;
                     toast("📞 ¡Alguien está llamando a la policía! ¡Apúntale!", 2.5);
@@ -11153,6 +11493,7 @@ function plantBomb() {
     g.position.set(-40, BASE_Y + 2.2, -45.7);
     scene.add(g);
     v.bomb = { mesh: g, light, t: 6, beep: 0 };
+    if (heist && heist.id === "bank") heist.loud = true;
     toast("💣 ¡Carga colocada! Aléjate: explota en 6 segundos", 3);
     if (bankShop) bankShop.threatT = 10;
 }
@@ -11160,6 +11501,8 @@ function plantBomb() {
 function updateBomb(dt) {
     const v = bankVault;
     if (!v) return;
+    if (v.gate) v.gate.position.x += ((v.gateOpen ? -3.8 : 0) - v.gate.position.x) * Math.min(1, dt * 2);
+    updateDrill(dt);
     if (v.open) v.hinge.rotation.y += (-1.75 - v.hinge.rotation.y) * Math.min(1, dt * 1.5);
     if (!v.bomb) return;
     const b = v.bomb;
@@ -12041,8 +12384,8 @@ function openCustomizeMenu() {
 // =====================================================================
 const HEISTS = {
     bank: {
-        name: "El Gran Golpe al Banco Central", cost: 5000, payout: "$40,000 – $70,000",
-        desc: "Entra al banco, baja a la bóveda, vuélala y llévate el botín (vale el doble en el golpe).",
+        name: "El Gran Golpe al Banco Central", cost: 25000, payout: "$90,000 – $160,000",
+        desc: "Tu contacto distrae a la policía 5 minutos. Controla a los rehenes para que nadie llame, roba la tarjeta del gerente, abre la reja y perfora la bóveda con el taladro. (La carga explosiva también sirve, pero avisa a la policía.)",
         preps: [
             { id: "recon", name: "Reconocimiento", desc: "Toma fotos del banco. En el golpe verás a los guardias en el radar." },
             { id: "car", name: "Vehículo de escape", desc: "Roba un auto vigilado. Estará esperándote afuera del banco." },
@@ -12368,6 +12711,12 @@ function resetVault() {
     v.open = false;
     v.doorCol.on = true;
     v.hinge.rotation.y = 0;
+    v.gateOpen = false;
+    if (v.gateCol) v.gateCol.forEach((c) => { c.on = true; });
+    if (v.gate) v.gate.position.x = 0;
+    if (v.drill) { scene.remove(v.drill.mesh); v.drill = null; }
+    inv.bankCard = 0;
+    if (v.card) v.card.visible = true;
     for (const pile of v.piles) {
         pile.taken = false;
         pile.progress = 0;
@@ -12382,35 +12731,90 @@ function spawnGetaway(m, x, z, heading) {
     toast("🚗 Tu auto de escape te espera cerca (marcado en el radar)", 4);
 }
 
+// Apuntarle a la gente del banco: se agacha, pone las manos en la cabeza y ya no se atreve a llamar
+function subdueHostages(s) {
+    camera.getWorldDirection(_aim);
+    const cp = camera.position;
+    for (const n of s.staff) {
+        if (!n.alive || n.subdued) continue;
+        const p = n.group.position;
+        const dx = p.x - cp.x, dy = p.y + 1.3 - cp.y, dz = p.z - cp.z, d = Math.hypot(dx, dy, dz);
+        if (d > 22) continue;
+        const dot = (dx * _aim.x + dy * _aim.y + dz * _aim.z) / d;
+        if (d < 3.2 || (dot > 0.975 && segmentClear(cp, _ct.set(p.x, p.y + 1.3, p.z)))) {
+            n.subdued = true;
+            n.callT = 0;
+            n.noCallUntil = Infinity;
+            n.handsT = 0;
+            n.act = null;
+            if (n.icon) { scene.remove(n.icon); n.icon = null; }
+            if (n.phone) n.phone.visible = false;
+            const left = s.staff.filter((o) => o.alive && !o.subdued).length;
+            toast(left ? "🙇 Se agachó: no va a llamar · faltan " + left : "🙇 Todos los rehenes están controlados", 1.8);
+            tone(500, 0.06, 0.04, "triangle");
+        }
+    }
+}
+const bankHostagesLeft = () => bankShop ? bankShop.staff.filter((o) => o.alive && !o.subdued).length : 0;
+
 function bankFinale() {
+    const distractLeft = () => Math.max(0, Math.ceil(heist.distractUntil - elapsed));
+    const tag = () => heist.loud ? " · 🚨 La policía ya viene" : heist.distractUntil > elapsed ? " · 🚓 Distracción: " + distractLeft() + " s" : " · ⚠ Se acabó la distracción";
     return {
         title: HEISTS.bank.name,
         steps: [
             {
                 start: (m) => {
                     resetVault();
-                    if (inv.bombs <= 0) { inv.bombs = 1; toast("💣 La banda te dio una carga explosiva para la bóveda", 4); }
+                    for (const n of bankShop.staff) n.subdued = false;
+                    inv.drill = 1;
                     if (heist.recon) for (const g of bankShop.guards) g.marked = true;
                     if (heist.car) spawnGetaway(m, -25, -5.4, Math.PI / 2);
+                    toast("🧰 La banda te dio un taladro para la bóveda", 4);
                     setObj(m, "Ve al Banco Central", v3(-40, 0, -14));
                 },
                 update: (m) => near(m.target, 10)
             },
-            stepGo("Entra y baja por la rampa izquierda hasta la bóveda", v3(-40, 0, -44.5), 5, BASE_Y),
             {
-                start: (m) => setObj(m, "Coloca la carga en la puerta de la bóveda (E) y aléjate", v3(-40, 0, -45.2), BASE_Y),
-                update: () => bankVault.open
+                start: (m) => {
+                    heist.distractUntil = elapsed + 300;
+                    toast("📞 Tu contacto armó un choque en el puerto: la policía estará ocupada 5 minutos", 5);
+                    setObj(m, "", v3(-40, 0, -38));
+                },
+                update: (m) => {
+                    const left = bankHostagesLeft();
+                    m.text = "Entra y apúntale a la gente para que se agache (faltan " + left + "). Cuidado con los guardias" + tag();
+                    return left === 0 || bankVault.open || bankVault.gateOpen;
+                }
             },
             {
-                start: (m) => setObj(m, "Toma el botín: llena la bolsa con al menos 2 montones", v3(-40, 0, -51), BASE_Y),
-                update: () => bankVault.piles.filter((p) => p.taken).length >= 2
+                start: (m) => setObj(m, "", v3(-50, 0, -46), F2_Y),
+                update: (m) => { m.text = "Sube al segundo piso y toma la tarjeta del gerente" + tag(); return !!inv.bankCard || bankVault.gateOpen || bankVault.open; }
             },
             {
-                start: (m) => setObj(m, m.data.getaway ? "Escapa en tu auto y pierde a la policía" : "Escapa: pierde a la policía", m.data.getaway || null),
+                start: (m) => setObj(m, "", v3(-40, 0, -42.6), BASE_Y),
+                update: (m) => { m.text = "Baja al sótano y abre la reja con la tarjeta (E)" + tag(); return bankVault.gateOpen || bankVault.open; }
+            },
+            {
+                start: (m) => setObj(m, "", v3(-40, 0, -45.2), BASE_Y),
+                update: (m) => {
+                    const dr = bankVault.drill;
+                    m.text = (dr ? (dr.jam ? "¡El taladro se atoró! Arréglalo (E)" : "Taladrando la bóveda… " + Math.floor(dr.p * 100) + "%") : "Pon el taladro en la bóveda (E)") + tag();
+                    return bankVault.open;
+                }
+            },
+            {
+                start: (m) => setObj(m, "", v3(-40, 0, -51), BASE_Y),
+                update: (m) => { m.text = "Toma el botín: llena la bolsa con al menos 2 montones" + tag(); return bankVault.piles.filter((p) => p.taken).length >= 2; }
+            },
+            {
+                start: (m) => setObj(m, m.data.getaway ? "Escapa en tu auto" : "Escapa", m.data.getaway || null),
                 update: (m) => {
                     if (m.data.getaway && vehicle !== m.data.getaway && cars.includes(m.data.getaway)) m.target = { x: m.data.getaway.x, z: m.data.getaway.z };
                     else m.target = null;
-                    return wanted === 0;
+                    const far = Math.hypot(player.position.x + 40, player.position.z + 40) > 120;
+                    m.text = wanted > 0 ? "Escapa y pierde a la policía" : (far ? "¡Te fuiste sin que nadie te viera!" : "Aléjate del banco sin que te vean");
+                    return wanted === 0 && far;
                 }
             },
             stepDeliver()
@@ -12893,6 +13297,8 @@ function handleNetEvent(e) {
     } else if (e.type === "pvpKill") {
         if (e.by === myId) { hitMarker(true); toast("💀 Derribaste a " + (e.fromName || "un jugador"), 3); }
         else toast("💀 " + (e.fromName || "Alguien") + " cayó", 2.5);
+    } else if (e.type === "bankGate" && bankVault && !bankVault.gateOpen) {
+        bankVault.gateOpen = true; bankVault.gateCol.forEach((c) => { c.on = false; }); bankVault.gateLed.material = basic(0x20ff60);
     } else if (e.type === "vault" && bankVault && !bankVault.open) {
         bankVault.open = true;
         bankVault.doorCol.on = false;
@@ -13912,29 +14318,94 @@ function updateHorror(dt) {
         }
     }
     shake = Math.max(shake, Math.max(0, 0.35 - d / 120));
-    // te alcanzó
+    // te alcanzó: primero te agarra y te obliga a verlo, te grita… y luego el susto
     if (d < 1.9 && !H.caught) {
         H.caught = true;
+        H.grabT = 0;
+        if (vehicle) exitCar();
+        closePanel();
+        uiOpen = true;                // no te puedes mover ni voltear
+        mouseDown = false; zooming = false;
+        holster();
         if (!hud.scare) {
             hud.scare = el("div", "position:absolute;inset:0;background:#000 center/cover no-repeat;z-index:6;display:none;pointer-events:none;", hud.root);
             hud.scare.style.backgroundImage = "url(personajes/cobrador_susto.jpg)";
             hud.scare.className = "horror-scare";
         }
-        hud.scare.style.display = "block";
-        if (actx) {
-            noiseHit(actx.currentTime, 1.5, 1, "bandpass", 1400, 0.6);
-            const o = actx.createOscillator(), gg = actx.createGain();
-            o.type = "square"; o.frequency.setValueAtTime(900, actx.currentTime); o.frequency.linearRampToValueAtTime(200, actx.currentTime + 1.2);
-            gg.gain.setValueAtTime(0.15, actx.currentTime); gg.gain.linearRampToValueAtTime(0.0001, actx.currentTime + 1.3);
-            o.connect(gg); gg.connect(aOut()); o.start(); o.stop(actx.currentTime + 1.35);
-        }
-        setTimeout(() => {
-            // no te mata: te lleva al otro lado
-            const ep = H.ep;
-            endHorror();
-            enterLimbo(ep);
-        }, 1300);
+        if (actx) { thump(actx.currentTime, 60, 25, 0.6, 1); noiseHit(actx.currentTime, 0.4, 0.5, "lowpass", 600); }
     }
+    if (H.caught && H.grabT !== undefined && !H.scared) {
+        H.grabT += dt;
+        const g = H.grabT;
+        const P = player.position;
+        // se pega a ti, inclinado, con la cara a tu altura
+        const ang = Math.atan2(H.x - P.x, H.z - P.z);
+        const want = 2.1 - Math.min(0.45, g * 0.3);
+        H.x = P.x + Math.sin(ang) * want; H.z = P.z + Math.cos(ang) * want;
+        M.g.position.set(H.x, P.y - 1.2 + Math.min(0.6, g * 0.4), H.z);
+        M.g.rotation.y = Math.atan2(P.x - H.x, P.z - H.z) + Math.PI;
+        M.body.rotation.x = -0.18;
+        M.g.visible = true;
+        M.arms.forEach((a, i) => { a.sh.rotation.x = -0.9 + Math.sin(g * 30 + i) * 0.05; a.sh.rotation.z = a.sx * 1.05; a.fo.rotation.x = -1.1; });
+        // te voltea la cabeza hacia su cara
+        const faceY = M.g.position.y + 3.25 * 0.92;
+        const eye = camera.position;
+        const wantYaw = Math.atan2(-(H.x - eye.x), -(H.z - eye.z));
+        const wantPitch = Math.atan2(faceY - eye.y, Math.max(0.3, Math.hypot(H.x - eye.x, H.z - eye.z)));
+        const k = Math.min(1, dt * (g < 0.4 ? 3 : 9));
+        yaw += wrapAngle(wantYaw - yaw) * k;
+        pitch += (THREE.MathUtils.clamp(wantPitch, -1.2, 1.2) - pitch) * k;
+        camera.fov += (48 - camera.fov) * Math.min(1, dt * 2);
+        camera.updateProjectionMatrix();
+        shake = Math.max(shake, 0.15 + g * 0.25);
+        M.light.intensity = 14;
+        if (g > 0.9 && !H.screamed) { H.screamed = true; horrorScream(); }
+        if (g > 2.6) {
+            H.scared = true;
+            hud.scare.style.display = "block";
+            if (actx) noiseHit(actx.currentTime, 1.4, 1, "bandpass", 1500, 0.6);
+            setTimeout(() => {
+                // no te mata: te lleva al otro lado
+                const ep = H.ep;
+                uiOpen = false;
+                camera.fov = 75; camera.updateProjectionMatrix();
+                endHorror();
+                enterLimbo(ep);
+            }, 1200);
+        }
+    }
+}
+// su grito: voz rasposa que sube y tiembla
+function horrorScream() {
+    if (!actx) return;
+    const t0 = actx.currentTime, dur = 1.7;
+    const out = actx.createGain();
+    out.gain.setValueAtTime(0.0001, t0);
+    out.gain.exponentialRampToValueAtTime(0.4, t0 + 0.08);
+    out.gain.setValueAtTime(0.4, t0 + dur - 0.3);
+    out.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    const dist = actx.createWaveShaper();
+    const curve = new Float32Array(256);
+    for (let i = 0; i < 256; i++) { const x = i / 128 - 1; curve[i] = Math.tanh(x * 6); }
+    dist.curve = curve;
+    const bp = actx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 1400; bp.Q.value = 0.7;
+    dist.connect(bp); bp.connect(out); out.connect(aOut());
+    const w = actx.createGain(); w.gain.value = 0.8; out.connect(w); w.connect(reverbIn);
+    const lfo = actx.createOscillator(), lg = actx.createGain();
+    lfo.frequency.value = 11; lg.gain.value = 35;
+    lfo.connect(lg);
+    for (const [f0, f1] of [[330, 760], [347, 790], [165, 380]]) {
+        const o = actx.createOscillator();
+        o.type = "sawtooth";
+        o.frequency.setValueAtTime(f0, t0);
+        o.frequency.exponentialRampToValueAtTime(f1, t0 + dur * 0.7);
+        lg.connect(o.frequency);
+        o.connect(dist);
+        o.start(t0); o.stop(t0 + dur);
+    }
+    lfo.start(t0); lfo.stop(t0 + dur);
+    noiseHit(t0, dur, 0.5, "bandpass", 2600, 1.2, out);
 }
 function godModeOff() { godMode = false; }
 
@@ -15814,12 +16285,10 @@ let seaMat = null, foam = null;
 
 function createBeach() {
     // arena (debajo del pasto de la ciudad, se ve afuera)
-    const sand = new THREE.Mesh(new THREE.PlaneGeometry(SHORE * 2 + 4, SHORE * 2 + 4),
-        pbrMat("arena", (SHORE * 2) / 3, (SHORE * 2) / 3, { color: new THREE.Color(2.05, 1.85, 1.5), roughness: 0.95 }));
-    sand.rotation.x = -Math.PI / 2;
-    sand.position.y = -0.08;
+    // (con hueco en la rampa del sótano del banco, si no se ve como una pared al bajar)
+    const sand = planeWithHole(SHORE * 2 + 4, SHORE * 2 + 4, 0, 0, BANK_HOLE,
+        pbrMat("arena", (SHORE * 2) / 3, (SHORE * 2) / 3, { color: new THREE.Color(2.05, 1.85, 1.5), roughness: 0.95 }), -0.08);
     sand.receiveShadow = true;
-    scene.add(sand);
     // arena mojada en la orilla
     const wet = new THREE.MeshStandardMaterial({ color: 0xc9ae86, roughness: 0.35, metalness: 0.05 });
     const ring = (inner, outer, y, m) => {
@@ -15848,7 +16317,8 @@ function createBeach() {
                 vec3 shallow = vec3(0.25, 0.86, 0.82), mid = vec3(0.05, 0.55, 0.72), deep = vec3(0.02, 0.22, 0.42);
                 vec3 sc = mix(shallow, mid, smoothstep(0.0, 45.0, dd));
                 sc = mix(sc, deep, smoothstep(45.0, 260.0, dd));
-                diffuseColor.rgb = sc;`)
+                diffuseColor.rgb = sc;
+                if (vSeaW.x > -59.5 && vSeaW.x < -54.9 && vSeaW.z > -46.1 && vSeaW.z < -27.9) discard;`)
 ;
     };
     const sea = new THREE.Mesh(new THREE.PlaneGeometry(6000, 6000), seaMat);
@@ -16121,6 +16591,7 @@ function onKeyPress(k) {
     if (phoneOpen && phoneKey(k)) return;
     if (safePad && safePadKey(k)) return;
     if (amigoTalk && amigoKey(k)) return;
+    if (k === "b" && bankVault && !bankVault.open && !bankVault.bomb && !bankVault.drill && inv.bombs > 0 && Math.hypot(player.position.x + 40, player.position.z + 45.2) < 3 && player.position.y < -3) { plantBomb(); return; }
     if (k === "tab") { showBoard(true); return; }
     if (k === "m" && !uiOpen && !dead) { toggleMap(); return; }
     if (k === "g") { setQuality((quality + 2) % 3); return; }
