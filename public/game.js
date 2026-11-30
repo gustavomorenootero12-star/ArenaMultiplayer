@@ -13661,22 +13661,17 @@ function buildCobrador() {
         strip.userData.a = a;
         body.add(strip);
     }
-    // cabeza alargada con ojos rojos y una sonrisa de dientes
+    // la cabeza es la cara de la foto (siempre te está viendo)
     const head = new THREE.Group();
-    head.position.set(0, 3.2, 0);
+    head.position.set(0, 3.25, 0);
     body.add(head);
-    head.add(part(UNIT_SPH, black, 0, 0.15, 0, 0.27, 0.42, 0.27));
-    for (const sx of [-1, 1]) {
-        head.add(part(UNIT_SPH, eyeM, sx * 0.1, 0.24, -0.22, 0.055, 0.04, 0.03));
-        const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture(), color: 0xff2020, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-        glow.position.set(sx * 0.1, 0.24, -0.26); glow.scale.setScalar(0.35);
-        head.add(glow);
-    }
-    for (let i = 0; i < 11; i++) {
-        const x = (i - 5) * 0.034;
-        head.add(part(new THREE.ConeGeometry(0.018, 0.075, 4), toothM, x, 0.0 + Math.abs(x) * 0.6, -0.235, 1, 1, 1, Math.PI, 0));
-        head.add(part(new THREE.ConeGeometry(0.016, 0.06, 4), toothM, x + 0.017, -0.075 + Math.abs(x) * 0.6, -0.23, 1, 1, 1));
-    }
+    head.add(part(UNIT_SPH, black, 0, 0.0, 0.06, 0.26, 0.34, 0.24));
+    const faceTex = new THREE.TextureLoader().load("personajes/cobrador_cara.png");
+    faceTex.colorSpace = THREE.SRGBColorSpace;
+    const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: faceTex, transparent: true, depthWrite: false, fog: false }));
+    face.scale.set(0.95, 1.18, 1);
+    face.position.set(0, 0.02, -0.34);
+    head.add(face);
     // brazos larguísimos con garras
     const arms = [];
     for (const sx of [-1, 1]) {
@@ -13703,7 +13698,7 @@ function buildCobrador() {
     const light = new THREE.PointLight(0xff1010, 0, 9, 2);
     light.position.set(0, 3.2, -0.6);
     g.add(light);
-    return { g, body, head, arms, legs, light };
+    return { g, body, head, arms, legs, light, face };
 }
 
 // el susto de cuando te alcanza (dibujado por código)
@@ -13772,6 +13767,7 @@ function startHorror(mine) {
     el("div", "font-family:Anton,Impact,sans-serif;font-size:min(120px,13vw);line-height:1;color:#ff1a1a;letter-spacing:.03em;text-align:center;", ov, "NO DEBISTE");
     el("div", "font-family:Anton,Impact,sans-serif;font-size:min(120px,13vw);line-height:1;color:#ff1a1a;letter-spacing:.03em;text-align:center;", ov, "HACER ESO");
     el("div", "font-size:18px;font-weight:700;color:#ffb3b3;margin-top:18px;letter-spacing:.2em;", ov, mine ? "60 PERSONAS" : "ALGUIEN DE TU SALA LO DESPERTÓ");
+    el("div", "position:absolute;inset:0;background:url(personajes/cobrador_cara.png) center/auto 85% no-repeat;opacity:.13;mix-blend-mode:screen;", ov);
     const red = el("div", "position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(120,0,0,.15) 35%,rgba(90,0,0,.75) 100%);mix-blend-mode:multiply;opacity:0;transition:opacity 2s;", hud.root);
     if (actx) {
         // golpe de estática y un chillido
@@ -13783,6 +13779,11 @@ function startHorror(mine) {
         o.connect(gg); gg.connect(aOut()); o.start(); o.stop(actx.currentTime + 1.5);
     }
     shake = Math.max(shake, 1.2);
+    if (!hud.scare) {   // se prepara desde antes para que la foto ya esté cargada
+        hud.scare = el("div", "position:absolute;inset:0;background:#000 center/cover no-repeat;z-index:6;display:none;pointer-events:none;", hud.root);
+        hud.scare.style.backgroundImage = "url(personajes/cobrador_susto.jpg)";
+        hud.scare.className = "horror-scare";
+    }
     const M = buildCobrador();
     M.g.visible = false;
     scene.add(M.g);
@@ -13839,6 +13840,8 @@ function updateHorror(dt) {
     M.arms.forEach((a, i) => { a.sh.rotation.x = Math.sin(ph + i * Math.PI) * 0.6 - 0.2; a.fo.rotation.x = -0.4 + Math.sin(ph * 0.7 + i) * 0.3; a.sh.rotation.z = a.sx * 0.12; });
     M.legs.forEach((l, i) => { l.rotation.x = Math.sin(ph + i * Math.PI) * 0.7; });
     M.head.rotation.z = Math.random() < 0.06 ? rnd(-0.6, 0.6) : M.head.rotation.z * 0.9;
+    M.face.material.rotation = M.head.rotation.z;
+    M.face.material.color.setScalar(0.8 + Math.random() * 0.4);
     M.head.rotation.x = Math.sin(H.t * 1.3) * 0.15;
     M.body.children.forEach((c) => { if (c.userData.a !== undefined) c.rotation.x = Math.sin(H.t * 4 + c.userData.a * 3) * 0.25; });
     M.g.visible = !(Math.random() < 0.04);
@@ -13875,8 +13878,9 @@ function updateHorror(dt) {
     if (d < 1.9 && !H.caught) {
         H.caught = true;
         if (!hud.scare) {
-            hud.scare = el("div", "position:absolute;inset:0;background:#000 center/contain no-repeat;z-index:6;display:none;pointer-events:none;", hud.root);
-            hud.scare.style.backgroundImage = "url(" + scareFace() + ")";
+            hud.scare = el("div", "position:absolute;inset:0;background:#000 center/cover no-repeat;z-index:6;display:none;pointer-events:none;", hud.root);
+            hud.scare.style.backgroundImage = "url(personajes/cobrador_susto.jpg)";
+            hud.scare.className = "horror-scare";
         }
         hud.scare.style.display = "block";
         if (actx) {

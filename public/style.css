@@ -427,3 +427,13 @@ body {
 .game-panel { font-family: "DM Sans", Arial, sans-serif; color: var(--arena); scrollbar-width: thin; scrollbar-color: rgba(255, 241, 222, .25) transparent; }
 .game-panel div[style*="border-top"] { border-top-color: rgba(255, 241, 222, .1) !important; }
 .game-panel button:hover:not(:disabled) { filter: brightness(1.08); }
+
+/* susto final */
+.horror-scare { animation: susto 1.1s ease-out both; }
+@keyframes susto {
+    0% { transform: scale(1.6); filter: brightness(2.2) contrast(1.4); }
+    12% { transform: scale(1.05) translate(-8px, 6px); filter: brightness(1.1) contrast(1.3); }
+    20% { transform: scale(1.1) translate(10px, -8px); }
+    30% { transform: scale(1.04) translate(-6px, -4px); }
+    100% { transform: scale(1.18); filter: brightness(.7) contrast(1.5); }
+}
