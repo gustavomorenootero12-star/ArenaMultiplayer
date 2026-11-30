@@ -303,3 +303,127 @@ body {
     .slide figcaption { display: none; }
     .menu-foot { display: none; }
 }
+
+/* =====================================================================
+   TELÉFONO
+   ===================================================================== */
+.phone {
+    position: absolute;
+    right: clamp(16px, 5vw, 70px);
+    bottom: 0;
+    width: 318px;
+    height: min(640px, 86vh);
+    padding: 11px;
+    border-radius: 46px;
+    background: linear-gradient(160deg, #2b2236, #0e0914 60%);
+    box-shadow: 0 0 0 2px #3b3046, inset 0 0 0 2px rgba(255, 255, 255, .06), 0 30px 80px rgba(0, 0, 0, .6);
+    transform: translateY(105%);
+    transition: transform .32s cubic-bezier(.2, .9, .25, 1);
+    pointer-events: auto;
+    font-family: "DM Sans", Arial, sans-serif;
+    color: var(--arena);
+}
+.phone.open { transform: translateY(-28px); }
+.ph-screen {
+    position: relative;
+    height: 100%;
+    border-radius: 36px;
+    overflow: hidden;
+    background: #120a1c;
+    display: flex;
+    flex-direction: column;
+}
+.ph-status {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 38px;
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14px;
+    font-weight: 700;
+    z-index: 3;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, .4);
+}
+.ph-notch { width: 86px; height: 24px; border-radius: 14px; background: #000; }
+.ph-view { flex: 1; overflow-y: auto; scrollbar-width: none; }
+.ph-view::-webkit-scrollbar { display: none; }
+.ph-home {
+    background:
+        linear-gradient(180deg, rgba(23, 10, 38, .25), rgba(23, 10, 38, .55) 45%, rgba(23, 10, 38, .92)),
+        url("menu/atardecer.jpg") center / cover;
+    padding: 54px 16px 16px;
+}
+.ph-lock { text-align: center; margin-bottom: 18px; }
+.ph-big { font-family: Anton, Impact, sans-serif; font-size: 58px; line-height: 1; letter-spacing: .01em; text-shadow: 0 4px 24px rgba(0, 0, 0, .35); }
+.ph-date { font-size: 13px; font-weight: 600; opacity: .9; margin-top: 4px; }
+.ph-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px 6px; }
+.ph-app {
+    all: unset;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    border-radius: 16px;
+    padding: 4px 0;
+}
+.ph-ico {
+    position: relative;
+    width: 54px; height: 54px;
+    border-radius: 16px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35), 0 6px 14px rgba(0, 0, 0, .3);
+    transition: transform .12s;
+}
+.ph-app:hover .ph-ico, .ph-app.sel .ph-ico { transform: scale(1.08); box-shadow: 0 0 0 3px var(--arena), 0 6px 18px rgba(0, 0, 0, .35); }
+.ph-label { font-size: 12px; font-weight: 600; text-shadow: 0 1px 3px rgba(0, 0, 0, .6); }
+.ph-badge {
+    position: absolute; top: -5px; right: -5px;
+    min-width: 20px; height: 20px; padding: 0 5px;
+    border-radius: 10px; background: var(--flamenco);
+    font: 700 11px/20px "DM Sans", sans-serif; font-style: normal; text-align: center;
+    box-shadow: 0 0 0 2px #120a1c;
+}
+.ph-hint { text-align: center; font-size: 11px; opacity: .6; margin-top: 14px; }
+.hud .hud-tr, .hud .hud-wbox { transition: opacity .25s; }
+.hud.phone-on .hud-tr, .hud.phone-on .hud-wbox { opacity: 0; }
+.ph-homebar { position: absolute; bottom: 8px; left: 50%; width: 110px; height: 4px; margin-left: -55px; border-radius: 2px; background: rgba(255, 241, 222, .6); }
+.ph-appview { background: #150c20; }
+.ph-head {
+    position: sticky; top: 0; z-index: 2;
+    padding: 46px 16px 14px;
+    display: flex; align-items: center; gap: 8px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .25);
+}
+.ph-back {
+    all: unset; cursor: pointer;
+    width: 34px; height: 34px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(0, 0, 0, .22);
+}
+.ph-back:hover { background: rgba(0, 0, 0, .38); }
+.ph-title { font-family: Anton, Impact, sans-serif; font-size: 26px; letter-spacing: .01em; text-shadow: 0 2px 8px rgba(0, 0, 0, .25); }
+.ph-body { padding: 10px 16px 30px; font-size: 14px; line-height: 1.4; }
+.ph-body > div[style*="font-size:22px"], .ph-body > div[style*="font-size: 22px"] { font-size: 19px !important; }
+.ph-body button {
+    font: 700 13px "DM Sans", sans-serif !important;
+    padding: 7px 12px !important;
+    border-radius: 10px !important;
+    min-width: 0 !important;
+    border: none !important;
+    background: var(--laguna) !important;
+    color: var(--noche) !important;
+    cursor: pointer;
+    flex: none;
+}
+.ph-body button:disabled { background: rgba(255, 241, 222, .12) !important; color: rgba(255, 241, 222, .5) !important; opacity: 1 !important; }
+.ph-body button:hover:not(:disabled) { filter: brightness(1.1); }
+.ph-body div[style*="border-top"] { border-top-color: rgba(255, 241, 222, .1) !important; gap: 10px !important; flex-wrap: wrap; }
+@media (max-height: 640px) { .phone { height: 92vh; } .ph-big { font-size: 54px; } }
+
+/* paneles del juego (tiendas, cajero, taller, golpes) */
+.game-panel { font-family: "DM Sans", Arial, sans-serif; color: var(--arena); scrollbar-width: thin; scrollbar-color: rgba(255, 241, 222, .25) transparent; }
+.game-panel div[style*="border-top"] { border-top-color: rgba(255, 241, 222, .1) !important; }
+.game-panel button:hover:not(:disabled) { filter: brightness(1.08); }

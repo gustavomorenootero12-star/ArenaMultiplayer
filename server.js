@@ -87,10 +87,17 @@ function joinRoom(socket, room, data) {
     const player = { id: socket.id, name: cleanName(data && data.name), outfit: (data && data.outfit) || null, s: null };
     room.players.set(socket.id, player);
     room.emptySince = 0;
+    // el anfitrión mueve el tráfico de la sala; si se va, toma su lugar el siguiente
+    if (!room.host || !room.players.has(room.host)) room.host = socket.id;
     socket.join(room.code);
     socket.data.room = room.code;
     socket.to(room.code).emit("joined", { id: player.id, name: player.name });
     return player;
+}
+
+// Lo que todos deben ver igual: puertas, tiendas robadas, cajas fuertes, vitrinas…
+function roomInfo(room, socket) {
+    return { ok: true, code: room.code, id: socket.id, crew: room.crew, host: room.host, world: room.world, now: Date.now() };
 }
 
 io.on("connection", (socket) => {
@@ -99,10 +106,10 @@ io.on("connection", (socket) => {
     socket.on("createRoom", (data, cb) => {
         if (typeof cb !== "function") return;
         const code = makeCode();
-        const room = { code, players: new Map(), crew: newCrew(cleanName(data && data.name)), emptySince: 0 };
+        const room = { code, players: new Map(), crew: newCrew(cleanName(data && data.name)), emptySince: 0, host: "", world: {} };
         rooms.set(code, room);
         joinRoom(socket, room, data);
-        cb({ ok: true, code, id: socket.id, crew: room.crew });
+        cb(roomInfo(room, socket));
         console.log("Sala creada:", code);
     });
 
@@ -113,7 +120,28 @@ io.on("connection", (socket) => {
         if (!room) { cb({ ok: false, msg: "No existe una sala con ese código" }); return; }
         if (room.players.size >= MAX_PLAYERS) { cb({ ok: false, msg: "La sala está llena (máximo 8)" }); return; }
         joinRoom(socket, room, data);
-        cb({ ok: true, code, id: socket.id, crew: room.crew });
+        cb(roomInfo(room, socket));
+        io.to(room.code).emit("host", room.host);
+    });
+
+    // hora del servidor (para que el día y el clima sean iguales para todos)
+    socket.on("ping2", (t, cb) => { if (typeof cb === "function") cb(Date.now()); });
+
+    // estado del mundo compartido: se guarda y se reparte a todos
+    socket.on("ws", (e) => {
+        const room = rooms.get(socket.data.room);
+        if (!room || !e || typeof e.k !== "string" || e.k.length > 40) return;
+        if (Object.keys(room.world).length > 3000 && !(e.k in room.world)) return;
+        if (e.v === null) delete room.world[e.k]; else room.world[e.k] = e.v;
+        socket.to(room.code).emit("ws", { k: e.k, v: e.v });
+    });
+
+    // lo que simula cada jugador (peatones, policías, autos) se reenvía a los demás
+    socket.on("snap", (d) => {
+        const room = rooms.get(socket.data.room);
+        if (!room || !d || typeof d !== "object") return;
+        d.from = socket.id;
+        socket.to(room.code).volatile.emit("snap", d);
     });
 
     socket.on("state", (s) => {
@@ -135,7 +163,10 @@ io.on("connection", (socket) => {
         const room = rooms.get(socket.data.room);
         if (!room || !e || typeof e !== "object") return;
         const p = room.players.get(socket.id);
-        socket.to(room.code).emit("event", Object.assign({}, e, { from: socket.id, fromName: p ? p.name : "" }));
+        const out = Object.assign({}, e, { from: socket.id, fromName: p ? p.name : "" });
+        // mensaje para un solo jugador (por ejemplo: "le pegaste a tu peatón")
+        if (typeof e.to === "string") { if (room.players.has(e.to)) io.to(e.to).emit("event", out); return; }
+        socket.to(room.code).emit("event", out);
     });
 
     socket.on("crew", (a, cb) => {
@@ -151,7 +182,7 @@ io.on("connection", (socket) => {
         const room = rooms.get(socket.data.room);
         if (!room) return;
         const p = room.players.get(socket.id);
-        io.to(room.code).emit("chat", { name: p ? p.name : "?", text: String(text || "").slice(0, 120) });
+        io.to(room.code).emit("chat", { id: socket.id, name: p ? p.name : "?", text: String(text || "").slice(0, 120) });
     });
 
     socket.on("disconnect", () => {
@@ -161,6 +192,10 @@ io.on("connection", (socket) => {
         const p = room.players.get(socket.id);
         room.players.delete(socket.id);
         socket.to(room.code).emit("left", { id: socket.id, name: p ? p.name : "" });
+        if (room.host === socket.id) {
+            room.host = room.players.size ? room.players.keys().next().value : "";
+            io.to(room.code).emit("host", room.host);
+        }
         if (room.players.size === 0) room.emptySince = Date.now();
     });
 });

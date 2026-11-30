@@ -199,34 +199,73 @@ function lockPointer() {
     } catch (e) { /* ignorar */ }
 }
 
-// ---------- AUDIO (sonidos sencillos generados por código) ----------
-let actx = null;
+// ---------- AUDIO (todo generado por código: sin archivos de sonido) ----------
+// Bus principal con compresor (para que los disparos peguen fuerte sin saturar)
+// y una reverberación de calle que da eco a los disparos y explosiones.
+let actx = null, audioOut = null, reverbIn = null, noiseBuf = null;
 
 function initAudio() {
     try {
-        if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+        if (!actx) {
+            actx = new (window.AudioContext || window.webkitAudioContext)();
+            const comp = actx.createDynamicsCompressor();
+            comp.threshold.value = -16; comp.knee.value = 12; comp.ratio.value = 5;
+            comp.attack.value = 0.002; comp.release.value = 0.22;
+            audioOut = actx.createGain();
+            audioOut.gain.value = (typeof profile !== "undefined" && profile.vol !== undefined) ? profile.vol : 0.95;
+            audioOut.connect(comp); comp.connect(actx.destination);
+            // eco de ciudad: respuesta al impulso generada (2.6 s, con rebotes tempranos)
+            const len = Math.floor(actx.sampleRate * 2.6);
+            const ir = actx.createBuffer(2, len, actx.sampleRate);
+            for (let ch = 0; ch < 2; ch++) {
+                const d = ir.getChannelData(ch);
+                for (let i = 0; i < len; i++) {
+                    const t = i / actx.sampleRate;
+                    d[i] = (Math.random() * 2 - 1) * Math.exp(-t * 2.4) * (t < 0.012 ? t / 0.012 : 1);
+                }
+                for (const [et, ea] of [[0.045, 0.5], [0.09, 0.35], [0.16, 0.28], [0.27, 0.2]]) {
+                    const i0 = Math.floor((et + ch * 0.007) * actx.sampleRate);
+                    for (let k = 0; k < 300; k++) d[i0 + k] += (Math.random() * 2 - 1) * ea * (1 - k / 300);
+                }
+            }
+            const conv = actx.createConvolver();
+            conv.buffer = ir;
+            reverbIn = actx.createGain();
+            reverbIn.gain.value = 0.32;
+            reverbIn.connect(conv); conv.connect(audioOut);
+            noiseBuf = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
+            const nd = noiseBuf.getChannelData(0);
+            for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+        }
         if (actx.state === "suspended") actx.resume();
     } catch (e) { actx = null; }
 }
+const aOut = () => audioOut || actx.destination;
 
-function noiseBurst(dur, vol, cutoff) {
-    if (!actx || vol <= 0.001) return;
-    const n = Math.floor(actx.sampleRate * dur);
-    const buf = actx.createBuffer(1, n, actx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+// Ruido con caída rápida, pasando por un filtro (dest: nodo de salida opcional)
+function noiseHit(t0, dur, vol, type, freq, q, dest, sweepTo) {
     const src = actx.createBufferSource();
-    src.buffer = buf;
+    src.buffer = noiseBuf;
     const f = actx.createBiquadFilter();
-    f.type = "lowpass";
-    f.frequency.value = cutoff;
+    f.type = type; f.frequency.setValueAtTime(freq, t0);
+    if (sweepTo) f.frequency.exponentialRampToValueAtTime(sweepTo, t0 + dur);
+    if (q) f.Q.value = q;
     const g = actx.createGain();
-    g.gain.value = vol;
-    src.connect(f); f.connect(g); g.connect(actx.destination);
-    src.start();
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + 0.002);
+    g.gain.setTargetAtTime(0.0001, t0 + 0.002, dur / 4);
+    src.connect(f); f.connect(g); g.connect(dest || aOut());
+    src.start(t0, Math.random() * 1.5);
+    src.stop(t0 + dur * 1.6 + 0.05);
+    return g;
 }
 
-function tone(freq, dur, vol, type, delay) {
+function noiseBurst(dur, vol, cutoff) {
+    if (!actx || !noiseBuf || vol <= 0.001) return;
+    noiseHit(actx.currentTime, dur, vol, "lowpass", cutoff);
+}
+
+function tone(freq, dur, vol, type, delay, dest) {
     if (!actx) return;
     const t0 = actx.currentTime + (delay || 0);
     const o = actx.createOscillator();
@@ -235,9 +274,169 @@ function tone(freq, dur, vol, type, delay) {
     o.frequency.value = freq;
     g.gain.setValueAtTime(vol || 0.08, t0);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    o.connect(g); g.connect(actx.destination);
+    o.connect(g); g.connect(dest || aOut());
     o.start(t0);
     o.stop(t0 + dur);
+}
+
+// Tono que baja de frecuencia (el "golpe" grave de un disparo o una explosión)
+function thump(t0, f0, f1, dur, vol, dest) {
+    const o = actx.createOscillator();
+    const g = actx.createGain();
+    o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+    g.gain.setValueAtTime(vol, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(dest || aOut());
+    o.start(t0); o.stop(t0 + dur + 0.02);
+}
+
+// Sonido en un punto del mundo: volumen por distancia, a la izquierda o derecha,
+// más apagado de lejos y con el retraso del sonido (343 m/s).
+const _sp = new THREE.Vector3();
+function spatialBus(pos, maxD, extraVol) {
+    if (!actx) return null;
+    const cp = camera.position;
+    const dx = pos.x - cp.x, dy = pos.y - cp.y, dz = pos.z - cp.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (d > maxD) return null;
+    const vol = Math.pow(1 - d / maxD, 1.6) / (1 + d * 0.025) * (extraVol || 1);
+    if (vol < 0.004) return null;
+    const t0 = actx.currentTime + Math.min(0.6, d / 343);
+    const g = actx.createGain();
+    g.gain.value = vol;
+    const lp = actx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.value = Math.max(500, 16000 * Math.exp(-d / 90));
+    let last = lp;
+    if (actx.createStereoPanner && d > 1.5) {
+        _sp.set(dx, 0, dz).normalize();
+        const rx = Math.cos(viewYaw), rz = -Math.sin(viewYaw);
+        const pan = actx.createStereoPanner();
+        pan.pan.value = THREE.MathUtils.clamp((_sp.x * rx + _sp.z * rz) * 0.85, -0.9, 0.9);
+        lp.connect(pan);
+        last = pan;
+    }
+    g.connect(lp);
+    last.connect(aOut());
+    const wet = actx.createGain();
+    wet.gain.value = 0.6 + Math.min(1.2, d / 60);
+    last.connect(wet); wet.connect(reverbIn);
+    return { in: g, t0, d, vol };
+}
+
+// Disparos: capa de chasquido + cuerpo + golpe grave + eco
+const GUN_SND = {
+    pistol:  { crack: [0.05, 0.55, 2200], body: [0.15, 0.6, 950, 0.9], thump: [160, 48, 0.11, 0.55], tail: 0.45 },
+    smg:     { crack: [0.04, 0.45, 2600], body: [0.11, 0.5, 1150, 0.9], thump: [140, 55, 0.08, 0.4], tail: 0.32 },
+    rifle:   { crack: [0.06, 0.65, 2400], body: [0.2, 0.65, 750, 0.8], thump: [120, 40, 0.14, 0.65], tail: 0.6 },
+    shotgun: { crack: [0.07, 0.55, 1500], body: [0.34, 0.85, 420, 0.7], thump: [85, 32, 0.26, 0.95], tail: 0.85 },
+    sniper:  { crack: [0.09, 0.85, 2800], body: [0.42, 0.75, 520, 0.7], thump: [72, 28, 0.32, 1.0], tail: 1.1 },
+    silenced:{ crack: [0.03, 0.12, 3800], body: [0.06, 0.3, 2400, 1.4], thump: [320, 110, 0.04, 0.16], tail: 0.04 },
+    cop:     { crack: [0.05, 0.5, 2300], body: [0.15, 0.55, 900, 0.9], thump: [150, 50, 0.1, 0.5], tail: 0.5 }
+};
+function gunSound(kind, pos, vol) {
+    if (!actx || !noiseBuf) return;
+    const S = GUN_SND[kind] || GUN_SND.pistol;
+    let dest, t0 = actx.currentTime, wet = reverbIn, far = 0;
+    if (pos) {
+        const b = spatialBus(pos, kind === "silenced" ? 40 : 420, vol);
+        if (!b) return;
+        dest = b.in; t0 = b.t0; far = b.d;
+    } else {
+        dest = actx.createGain();
+        dest.gain.value = vol || 1;
+        dest.connect(aOut());
+    }
+    const v = (k) => k * (1 + rnd(-0.08, 0.08));
+    if (far < 120) noiseHit(t0, S.crack[0], v(S.crack[1]), "highpass", S.crack[2], 0.7, dest);
+    noiseHit(t0, S.body[0], v(S.body[1]), "bandpass", S.body[2] * rnd(0.9, 1.1), S.body[3], dest);
+    thump(t0, S.thump[0] * rnd(0.92, 1.08), S.thump[1], S.thump[2], v(S.thump[3]), dest);
+    // la cola larga va al eco
+    if (S.tail > 0.05 && wet) {
+        const tg = actx.createGain();
+        tg.gain.value = S.tail;
+        tg.connect(wet);
+        noiseHit(t0, 0.09, 0.9, "lowpass", 1800, 0, tg);
+        if (!pos) dest.connect(tg);
+    }
+}
+
+// Clics mecánicos del arma (cargador, corredera, cerrojo…)
+function mechClick(freq, vol, delay, dur) {
+    if (!actx || !noiseBuf) return;
+    const t0 = actx.currentTime + (delay || 0);
+    noiseHit(t0, dur || 0.018, vol || 0.18, "bandpass", freq || 3200, 2.2);
+    tone((freq || 3200) * 0.5, 0.02, (vol || 0.18) * 0.12, "square", delay);
+}
+function dryFire() { mechClick(4200, 0.22, 0, 0.012); mechClick(2400, 0.1, 0.02, 0.01); }
+function casingTink(pos) {
+    const b = spatialBus(pos, 18, 0.8);
+    if (!b) return;
+    const f = rnd(3800, 5600);
+    for (let i = 0; i < 2; i++) {
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = "triangle";
+        o.frequency.value = f * (i ? 1.47 : 1);
+        g.gain.setValueAtTime(0.05, b.t0 + i * 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, b.t0 + 0.09);
+        o.connect(g); g.connect(b.in);
+        o.start(b.t0); o.stop(b.t0 + 0.1);
+    }
+}
+// Impactos de bala: concreto, metal o carne
+function impactSound(kind, pos) {
+    const b = spatialBus(pos, 70, 0.9);
+    if (!b) return;
+    if (kind === "metal") {
+        for (const f of [1900, 2700, 3550]) {
+            const o = actx.createOscillator(), g = actx.createGain();
+            o.frequency.value = f * rnd(0.95, 1.05);
+            g.gain.setValueAtTime(0.06, b.t0);
+            g.gain.exponentialRampToValueAtTime(0.0001, b.t0 + rnd(0.15, 0.3));
+            o.connect(g); g.connect(b.in);
+            o.start(b.t0); o.stop(b.t0 + 0.32);
+        }
+        noiseHit(b.t0, 0.03, 0.25, "highpass", 3000, 0, b.in);
+    } else if (kind === "flesh") {
+        noiseHit(b.t0, 0.08, 0.4, "lowpass", 600, 0, b.in);
+        thump(b.t0, 140, 60, 0.07, 0.25, b.in);
+    } else if (kind === "glass") {
+        for (let i = 0; i < 6; i++) tone(rnd(2500, 6000), rnd(0.08, 0.25), 0.03, "triangle", (b.t0 - actx.currentTime) + i * 0.02, b.in);
+        noiseHit(b.t0, 0.2, 0.3, "highpass", 2500, 0, b.in);
+    } else {
+        noiseHit(b.t0, 0.05, 0.35, "bandpass", 2200, 0.8, b.in);
+        noiseHit(b.t0, 0.12, 0.15, "lowpass", 900, 0, b.in);
+        // a veces rebota
+        if (Math.random() < 0.18) {
+            const o = actx.createOscillator(), g = actx.createGain();
+            o.frequency.setValueAtTime(rnd(2400, 3400), b.t0);
+            o.frequency.exponentialRampToValueAtTime(rnd(700, 1000), b.t0 + 0.3);
+            g.gain.setValueAtTime(0.05, b.t0);
+            g.gain.exponentialRampToValueAtTime(0.0001, b.t0 + 0.32);
+            o.connect(g); g.connect(b.in);
+            o.start(b.t0); o.stop(b.t0 + 0.33);
+        }
+    }
+}
+// Bala que pasa zumbando cerca de ti
+function whizSound(side) {
+    if (!actx || !noiseBuf) return;
+    const t0 = actx.currentTime;
+    let dest = aOut();
+    if (actx.createStereoPanner) { const p = actx.createStereoPanner(); p.pan.value = side; p.connect(aOut()); dest = p; }
+    noiseHit(t0, 0.16, 0.3, "bandpass", 4200, 3, dest, 900);
+    noiseHit(t0, 0.02, 0.35, "highpass", 3500, 0, dest);
+}
+// Explosión con eco largo
+function boomSound(pos, size) {
+    const b = spatialBus(pos, 700, 1.6 * (size || 1));
+    if (!b) return;
+    thump(b.t0, 70, 22, 1.2, 1.0, b.in);
+    noiseHit(b.t0, 1.4, 0.9, "lowpass", 900, 0, b.in, 200);
+    noiseHit(b.t0, 0.25, 0.6, "highpass", 1500, 0, b.in);
+    const w = actx.createGain(); w.gain.value = 1.4; w.connect(reverbIn);
+    noiseHit(b.t0, 0.6, 1, "lowpass", 700, 0, w);
 }
 
 const cashSound = () => { tone(880, 0.12, 0.08, "square", 0); tone(1320, 0.25, 0.08, "square", 0.1); };
@@ -4992,6 +5191,8 @@ function makeCar(x, z, heading, color, kind, model) {
     c.col.carRef = c;
     c.hp = CAR_HP[kind] || 260;
     placeCar(c);
+    if (worldBuilding) c.wid = worldCarSeq++;
+    else if (!makingPuppet) c.nid = ++netSeq;
     cars.push(c);
     setCarMoving(c, false);
     return c;
@@ -5018,6 +5219,8 @@ function setCarMoving(c, moving) {
 }
 
 function removeCar(c) {
+    if (c.nid && !c.puppet && netOn && !c.wreckGone) netGoneCars.push(c.nid);
+    if (c.puppet) puppets.delete(c.puppet);
     scene.remove(c.mesh);
     removeCollider(c.col);
     for (const list of [cars, traffic, policeCars]) {
@@ -5097,19 +5300,26 @@ function updateTrafficLights(dt) {
 
 // ---------- TRÁFICO (respeta los semáforos) ----------
 function createTraffic() {
+    const R = mulberry32(4242);     // igual en todos los juegos de la sala
+    const rr = (a, b) => a + R() * (b - a);
+    let tid = 0;
     for (const axis of ["x", "z"]) {
         ROADS.forEach((r) => {
             for (const lane of [-1, 1]) {
                 for (let i = 0; i < 2; i++) {
-                    const s = -CITY_HALF + 30 + i * CITY_HALF + rnd(0, CITY_HALF * 0.7);
+                    const s = -CITY_HALF + 30 + i * CITY_HALF + rr(0, CITY_HALF * 0.7);
                     const dir = axis === "x" ? lane : -lane;
                     const off = r + lane * 2.2;
                     const x = axis === "x" ? s : off, z = axis === "x" ? off : s;
-                    const c = makeCar(x, z, headingFor(axis, dir), pick(CAR_COLORS), Math.random() < 0.12 ? "suv" : "car");
+                    const col = CAR_COLORS[Math.floor(R() * CAR_COLORS.length)];
+                    const c = makeCar(x, z, headingFor(axis, dir), col, R() < 0.12 ? "suv" : "car");
+                    delete c.wid;
+                    c.tid = tid++;
+                    trafficById.set(c.tid, c);
                     c.mode = "traffic";
                     c.axis = axis;
                     c.dir = dir;
-                    c.max = rnd(8, 12);
+                    c.max = rr(8, 12);
                     setCarMoving(c, true);
                     traffic.push(c);
                 }
@@ -5128,10 +5338,13 @@ function trafficBlocked(c) {
     const pp = player.position;
     if (ahead(pp.x, pp.z, 11, 2.6)) return 0;
     if (vehicle && ahead(vehicle.x, vehicle.z, 10, 2.6)) return 0;
-    for (const n of npcs) {
-        if (!n.alive) continue;
-        const p = n.group.position;
-        if (ahead(p.x, p.z, 9, 2.0)) return 0;
+    for (const r of remotes.values()) if (ahead(r.x, r.z, 11, 2.6)) return 0;
+    if ((Math.abs(c.x - pp.x) < 240 && Math.abs(c.z - pp.z) < 240) || (remotes.size && remoteNear(c.x, c.z, 240))) {
+        for (const n of npcs) {
+            if (!n.alive) continue;
+            const p = n.group.position;
+            if (ahead(p.x, p.z, 9, 2.0)) return 0;
+        }
     }
     for (const o of traffic) {
         if (o !== c && ahead(o.x, o.z, 9, 1.4)) return 0;
@@ -5156,6 +5369,7 @@ function trafficBlocked(c) {
 }
 
 function updateTraffic(dt) {
+    if (!isHost()) { updateTrafficClient(dt); return; }
     updateTrafficLights(dt);
     for (const c of traffic) {
         const lim = trafficBlocked(c);
@@ -5188,6 +5402,16 @@ function nearestCar() {
 
 function enterCar(c) {
     if (dead || !c) return;
+    if (c.puppet) {
+        // el auto era de otro jugador: se le avisa y ahora es tuyo
+        netTo(c.owner, "carTake", { id: c.nid });
+        puppets.delete(c.puppet);
+        c.puppet = null; c.owner = null; c.nid = ++netSeq;
+        c.mode = "parked";
+    }
+    if (c.wid !== undefined) c.taken = true;
+    if (!c.nid) c.nid = ++netSeq;
+    if (c.tid !== undefined) { netEmit("tgone", { tid: c.tid }); trafficById.delete(c.tid); delete c.tid; }
     if (c.mode === "traffic") {
         traffic.splice(traffic.indexOf(c), 1);
         const lx = -(c.hw + 1.3);
@@ -5210,7 +5434,7 @@ function enterCar(c) {
     vehicle = c;
     if (!camThird) buildInterior(c);
     equipped = null;
-    reloading = null;
+    reloading = null; reloadInfo = null;
     zooming = false;
     mouseDown = false;
     velocityY = 0;
@@ -5299,10 +5523,15 @@ function updatePlayerCar(dt) {
             const p = n.group.position;
             if (Math.abs(p.y) > 1.5) continue;
             if (Math.hypot(p.x - fx, p.z - fz) < c.hw + 0.9) {
-                killNpc(n, true);
                 const sp2 = Math.abs(c.speed), dir = Math.sign(c.speed) || 1;
                 const side = (Math.random() - 0.5) * 0.6;
-                startRagdoll(n, -Math.sin(c.heading + side) * dir * sp2 * 0.85, 2.5 + sp2 * 0.28, -Math.cos(c.heading + side) * dir * sp2 * 0.85, Math.min(1.6, 0.5 + sp2 / 18));
+                const rv = [-Math.sin(c.heading + side) * dir * sp2 * 0.85, 2.5 + sp2 * 0.28, -Math.cos(c.heading + side) * dir * sp2 * 0.85, Math.min(1.6, 0.5 + sp2 / 18)];
+                if (n.puppet) {
+                    if (elapsed - (n.netHitAt || -9) > 1) { netTo(n.owner, "npcRun", { id: n.nid, v: rv }); n.netHitAt = elapsed; noiseBurst(0.15, 0.4, 900); }
+                    continue;
+                }
+                killNpc(n, true);
+                startRagdoll(n, rv[0], rv[1], rv[2], rv[3]);
                 noiseBurst(0.15, 0.4, 900);
                 c.speed *= 0.85;
             }
@@ -6563,18 +6792,8 @@ function applyDrunk() {
     camera.rotation.x += Math.sin(elapsed * 0.9) * 0.02 * k;
 }
 function noiseBurst2(dur, vol, cutoff, delay) {
-    if (!actx || vol <= 0.001) return;
-    const n = Math.floor(actx.sampleRate * dur);
-    const buf = actx.createBuffer(1, n, actx.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
-    const src = actx.createBufferSource();
-    src.buffer = buf;
-    const f = actx.createBiquadFilter();
-    f.type = "highpass"; f.frequency.value = cutoff;
-    const g = actx.createGain(); g.gain.value = vol;
-    src.connect(f); f.connect(g); g.connect(actx.destination);
-    src.start(actx.currentTime + (delay || 0));
+    if (!actx || !noiseBuf || vol <= 0.001) return;
+    noiseHit(actx.currentTime + (delay || 0), dur, vol, "highpass", cutoff);
 }
 
 // =====================================================================
@@ -6835,7 +7054,8 @@ function createEnterableHouse(x, z, rot, kind, k0) {
                     else addBagLoot(kindL, value, label);
                 }
             },
-            reset() { it.taken = false; it.p = 0; ms.forEach((m) => { m.visible = true; }); }
+            reset() { it.taken = false; it.p = 0; ms.forEach((m) => { m.visible = true; }); },
+            hideMeshes() { ms.forEach((m) => { m.visible = false; }); }
         };
         interactables.push(it);
         H.loot.push(it);
@@ -7180,7 +7400,7 @@ function createNpc(o) {
     scene.add(g);
 
     const n = {
-        kind, group: g, h, gun, phone, shop: o.shop || null, scale: h.scale,
+        kind, group: g, h, gun, phone, shop: o.shop || null, scale: h.scale, outfit,
         alive: true, removed: false, hp: NPC_HP[kind] || 100, handsT: 0, fleeT: 0, deadT: 0, deadBase: 0,
         armUp: 0, armFwd: 0, callAmt: 0, moveAmt: 0, crouch: 0, crouchTarget: 0, phase: Math.random() * 6.28,
         homeYaw: o.yaw || 0, fireT: rnd(0.4, 1), axis: "x", dir: 1, speed: 2, run: false,
@@ -7193,6 +7413,8 @@ function createNpc(o) {
         role: "assault", shield: null, flankSide: Math.random() < 0.5 ? 1 : -1
     };
     n.magSize = n.ammo;
+    if (worldBuilding) n.wid = worldNpcSeq++;
+    else if (!makingPuppet) n.nid = ++netSeq;
     npcs.push(n);
     return n;
 }
@@ -7200,6 +7422,8 @@ function createNpc(o) {
 function removeNpc(n) {
     if (n.removed) return;
     n.removed = true;
+    if (n.nid && !n.puppet && netOn) netGone.push(n.nid);
+    if (n.puppet) puppets.delete(n.puppet);
     if (n.pool) { scene.remove(n.pool.m); n.pool.m.material.dispose(); n.pool = null; }
     scene.remove(n.group);
     if (n.icon) { scene.remove(n.icon); n.icon = null; }
@@ -7619,6 +7843,7 @@ function blastNpc(n, dir, power, up) {
 
 function killNpc(n, byPlayer, how) {
     if (!n.alive) return;
+    if (n.puppet && !(how && how.net)) return;      // lo decide su dueño
     n.alive = false;
     n.hp = 0;
     n.deadT = 0;
@@ -7635,18 +7860,23 @@ function killNpc(n, byPlayer, how) {
     n.h.bones.thL.rotation.x = 0.2;
     n.hitR = null; n.hitPush = null;
     // animación de muerte según cómo lo mataste (la escopeta, explosiones y autos usan el cuerpo suelto)
-    startDeath(n, how && how.type ? how.type : (Math.random() < 0.5 ? "collapse" : "collapseR"));
+    n.lastHow = how && how.type ? how.type : (Math.random() < 0.5 ? "collapse" : "collapseR");
+    startDeath(n, n.lastHow);
     if (!byPlayer) return;
-    if (LAW[n.kind]) {
+    crimeFor(n.kind, n.group.position, n);
+}
+
+// Lo que pasa contigo cuando matas a alguien (policías, testigos…)
+function crimeFor(kind, p0, n) {
+    if (LAW[kind]) {
         copKills++;
         if (copKills % 3 === 0 && wanted > 0 && wanted < 5) { wanted++; toast("¡Mataste policías! Más refuerzos en camino", 2); }
-    } else if (wanted === 0 && n.kind !== "thug" && n.kind !== "dealer") {
+    } else if (wanted === 0 && kind !== "thug" && kind !== "dealer") {
         // con silenciador solo te delatan si alguien lo vio de cerca
-        const p0 = n.group.position;
         const witness = elapsed - lastQuietShot > 0.5 || npcs.some((o) => o !== n && o.alive && o.kind === "civilian" && Math.hypot(o.group.position.x - p0.x, o.group.position.z - p0.z) < 14);
         if (witness) triggerAlarm(1, 35, "Alguien vio el crimen y llamó a la policía");
     }
-    if (n.shop) n.shop.threatT = 10;
+    if (n && n.shop) n.shop.threatT = 10;
 }
 
 let callTex = null;
@@ -7803,11 +8033,21 @@ function lawShoot(n, dist, fromPos) {
             if (t < 199) addDecal(from.clone().addScaledVector(d, t), hitNormal(lastRayCollider, from.clone().addScaledVector(d, t)));
         }
     }
-    addTracer(from, to, 0xff8a6a);
-    noiseBurst(0.12, 0.22 * Math.max(0, 1 - dist / 90), 2200);
+    // el arma está un poco adelante del cuerpo, apuntando hacia ti
+    const fdx = to.x - from.x, fdz = to.z - from.z, fl = Math.hypot(fdx, fdz) || 1;
+    from.x += fdx / fl * 0.55; from.z += fdz / fl * 0.55;
+    npcMuzzle(from);
+    addTracer(from, to, 0xffb07a, 320);
+    if (netOn && remoteNear(from.x, from.z, 250)) netEmit("lshot", { f: [+from.x.toFixed(1), +from.y.toFixed(1), +from.z.toFixed(1)], t: [+to.x.toFixed(1), +to.y.toFixed(1), +to.z.toFixed(1)], h: n.kind === "heli" ? 1 : 0 });
+    gunSound(n.kind === "heli" ? "rifle" : "cop", from, 0.9);
+    if (!hit && dist > 6 && Math.random() < 0.75) {
+        const sx = to.x - camera.position.x, sz = to.z - camera.position.z;
+        const side = THREE.MathUtils.clamp(sx * Math.cos(viewYaw) - sz * Math.sin(viewYaw), -0.9, 0.9);
+        setTimeout(() => whizSound(side), Math.min(400, dist / 0.7));
+    }
     if (hit) {
-        if (vehicle) { damageCar(vehicle, dmg * 1.6); damagePlayer(dmg * 0.35 * (1 - (vehicle.armor || 0))); }
-        else damagePlayer(dmg * (ride ? 0.5 : 1));
+        if (vehicle) { damageCar(vehicle, dmg * 1.6); damagePlayer(dmg * 0.35 * (1 - (vehicle.armor || 0)), from); }
+        else damagePlayer(dmg * (ride ? 0.5 : 1), from);
     }
     if (Math.random() < 0.15) copShout();
 }
@@ -8020,6 +8260,7 @@ function updateNpcs(dt) {
         const g = n.group, p = g.position;
         const dx = pp.x - p.x, dz = pp.z - p.z;
         const dist = Math.hypot(dx, dz);
+        if (n.puppet && n.alive) { updateNpcPuppet(n, dt, dist); continue; }
 
         if (!n.alive) {
             n.deadT += dt;
@@ -8032,7 +8273,7 @@ function updateNpcs(dt) {
                 g.rotation.x += (Math.PI / 2 - g.rotation.x) * Math.min(1, dt * 6);
                 p.y += (n.deadBase + 0.14 - p.y) * Math.min(1, dt * 6);
             }
-            if (n.deadT > (LAW[n.kind] ? 20 : 30)) removeNpc(n);
+            if (n.deadT > (LAW[n.kind] ? 20 : 30) || (n.netGoneAt && elapsed - n.netGoneAt > 8)) removeNpc(n);
             continue;
         }
 
@@ -8178,7 +8419,7 @@ function clearWanted(hard) {
     dispatchAt = -1;
     if (hard) {
         for (const c of policeCars.slice()) removeCar(c);
-        for (const n of npcs.slice()) if (LAW[n.kind]) removeNpc(n);
+        for (const n of npcs.slice()) if (LAW[n.kind] && !n.puppet) removeNpc(n);
         if (heli) removeHeli();
         return;
     }
@@ -8238,7 +8479,7 @@ function updateWanted(dt) {
 
 // ---------- HELICÓPTERO DE LA POLICÍA (4 y 5 estrellas) ----------
 let heli = null, heliCooldown = 0, roadblockT = 0;
-function spawnHeli() {
+function spawnHeli(puppet) {
     const T = playerTarget();
     const g = new THREE.Group();
     const parts = [
@@ -8286,7 +8527,7 @@ function spawnHeli() {
     g.position.set(x, 70, z);
     scene.add(g);
     heli = { g, rotor, tail, cone, x, z, y: 70, hp: 700, orbit: a, fireT: 3, losT: 0, sees: false, falling: false, vy: 0, leaving: false, soundT: 0 };
-    toast("🚁 ¡Llegó el helicóptero de la policía!", 3);
+    if (!puppet) toast("🚁 ¡Llegó el helicóptero de la policía!", 3);
 }
 
 // Altura del techo más alto alrededor de un punto (para que el helicóptero no atraviese edificios)
@@ -8776,6 +9017,37 @@ function armedGun() {
     return !!equipped && equipped !== "grenade" && !dead && (!inCar() || !!DRIVEBY[equipped]);
 }
 
+// Caja con orillas redondeadas (las armas se ven sólidas y con brillos en los bordes)
+const bevelCache = new Map();
+function bevelBox(w, h, d, r) {
+    const key = w.toFixed(4) + "," + h.toFixed(4) + "," + d.toFixed(4) + "," + r.toFixed(4);
+    let g = bevelCache.get(key);
+    if (g) return g;
+    g = new THREE.BoxGeometry(1, 1, 1, 3, 3, 3);
+    const P = g.attributes.position, N = g.attributes.normal;
+    const H = [w / 2, h / 2, d / 2];
+    const R = Math.min(r, H[0] * 0.9, H[1] * 0.9, H[2] * 0.9);
+    const m = [0, 0, 0], inner = [0, 0, 0], off = [0, 0, 0];
+    for (let i = 0; i < P.count; i++) {
+        const c = [P.getX(i), P.getY(i), P.getZ(i)];
+        let len = 0;
+        for (let a = 0; a < 3; a++) {
+            m[a] = Math.sign(c[a]) * (Math.abs(c[a]) > 0.4 ? H[a] : H[a] - R);
+            inner[a] = Math.max(-(H[a] - R), Math.min(H[a] - R, m[a]));
+            off[a] = m[a] - inner[a];
+            len += off[a] * off[a];
+        }
+        len = Math.sqrt(len);
+        if (len > 1e-7) {
+            P.setXYZ(i, inner[0] + off[0] / len * R, inner[1] + off[1] / len * R, inner[2] + off[2] / len * R);
+            N.setXYZ(i, off[0] / len, off[1] / len, off[2] / len);
+        } else P.setXYZ(i, m[0], m[1], m[2]);
+    }
+    g.computeBoundingSphere();
+    bevelCache.set(key, g);
+    return g;
+}
+
 function buildViewModels() {
     // las armas se dibujan en su propia escena para que nunca atraviesen paredes
     vmScene = new THREE.Scene();
@@ -8805,8 +9077,7 @@ function buildViewModels() {
     const greenM = new THREE.MeshStandardMaterial({ color: 0x3d5a3a, roughness: 0.6 });
 
     const vb = (gr, m, x, y, z, sx, sy, sz, rx) => {
-        const me = new THREE.Mesh(UNIT_BOX, m);
-        me.scale.set(sx, sy, sz);
+        const me = new THREE.Mesh(bevelBox(sx, sy, sz, Math.min(sx, sy, sz) * 0.22), m);
         me.position.set(x, y, z);
         if (rx) me.rotation.x = rx;
         gr.add(me);
@@ -8845,8 +9116,31 @@ function buildViewModels() {
         sl.quaternion.copy(q);
         gr.add(sl);
     };
+    // mano izquierda en su propio grupo (se mueve al recargar)
+    const lhand = (gr, x, y, z, elbow) => {
+        const g = new THREE.Group();
+        gr.add(g);
+        hand(g, x, y, z, elbow);
+        g.userData.rest = v3(x, y, z);
+        let top = gr;
+        while (top.parent && top.parent !== vmRoot && !top.userData.base) top = top.parent;
+        top.userData.lh = g;
+        return g;
+    };
+    // cargador: grupo que se puede sacar e insertar (dir = hacia dónde sale)
+    const magGroup = (gr, x, y, z, rx) => {
+        const g = new THREE.Group();
+        g.position.set(x, y, z);
+        g.rotation.x = rx;
+        gr.add(g);
+        g.userData.home = v3(x, y, z);
+        g.userData.dir = v3(0, -Math.cos(rx), -Math.sin(rx));
+        gr.userData.mag = g;
+        return g;
+    };
     const make = (name, base, ads, muzzle, eject, build) => {
         const gr = new THREE.Group();
+        gr.userData.base = base;
         build(gr);
         const flash = new THREE.Group();
         for (let i = 0; i < 3; i++) {
@@ -8879,9 +9173,11 @@ function buildViewModels() {
         vb(gr, poly, 0, -0.065, 0.02, 0.034, 0.11, 0.055, 0.22);
         vb(gr, poly, 0, -0.028, -0.045, 0.03, 0.006, 0.05);
         vb(gr, metal, 0, -0.022, -0.035, 0.006, 0.022, 0.006, 0.3);
-        vb(gr, metal, 0, -0.118, 0.035, 0.03, 0.01, 0.05, 0.22);
+        const pm = magGroup(gr, 0, -0.07, 0.022, 0.22);
+        vb(pm, metal, 0, -0.048, 0.003, 0.03, 0.01, 0.05);
+        vb(pm, metal, 0, 0, 0, 0.026, 0.09, 0.04);
         hand(gr, 0.005, -0.055, 0.035, [0.16, -0.4, 0.55]);
-        hand(gr, -0.035, -0.07, 0.005, [-0.24, -0.42, 0.45]);
+        lhand(gr, -0.035, -0.07, 0.005, [-0.24, -0.42, 0.45]);
         gr.userData.slide = slide;
         gr.userData.slideZ = -0.055;
         const sil = new THREE.Group();
@@ -8896,7 +9192,8 @@ function buildViewModels() {
         vb(gr, metal, 0, 0.01, -0.08, 0.05, 0.075, 0.32);
         vb(gr, poly, 0, 0.012, -0.2, 0.054, 0.05, 0.1);
         vc(gr, metal, 0, 0.02, -0.29, 0.012, 0.1);
-        vb(gr, poly, 0, -0.1, -0.12, 0.034, 0.16, 0.045, -0.1);
+        const sm = magGroup(gr, 0, -0.1, -0.12, -0.1);
+        vb(sm, poly, 0, 0, 0, 0.034, 0.16, 0.045);
         vb(gr, poly, 0, -0.07, 0.03, 0.034, 0.1, 0.05, 0.3);
         vb(gr, metal, 0, -0.005, 0.15, 0.02, 0.02, 0.18);
         vb(gr, poly, 0, -0.03, 0.25, 0.035, 0.09, 0.025);
@@ -8905,7 +9202,7 @@ function buildViewModels() {
         vb(gr, metal, 0, 0.055, -0.21, 0.007, 0.022, 0.008);
         vb(gr, metal, 0.026, 0.02, -0.06, 0.004, 0.025, 0.06);
         hand(gr, 0.005, -0.065, 0.045, [0.17, -0.42, 0.55]);
-        hand(gr, -0.005, -0.1, -0.19, [-0.3, -0.42, 0.25]);
+        lhand(gr, -0.005, -0.1, -0.19, [-0.3, -0.42, 0.25]);
     });
     make("rifle", { x: 0.2, y: -0.23, z: -0.52 }, { x: 0, y: -0.092, z: -0.32 }, [0, 0.01, -0.75], [0.035, 0.03, -0.02], (gr) => {
         vb(gr, metal, 0, 0, -0.02, 0.055, 0.08, 0.36);
@@ -8914,23 +9211,22 @@ function buildViewModels() {
         vb(gr, poly, 0.033, 0.005, -0.35, 0.006, 0.02, 0.28);
         vc(gr, metal, 0, 0.01, -0.6, 0.011, 0.22);
         vc(gr, poly, 0, 0.01, -0.72, 0.017, 0.06);
-        vb(gr, tan, 0, -0.085, -0.1, 0.038, 0.075, 0.07);
-        vb(gr, tan, 0, -0.145, -0.088, 0.038, 0.06, 0.07, 0.2);
-        vb(gr, tan, 0, -0.195, -0.065, 0.038, 0.055, 0.07, 0.38);
+        const rm = magGroup(gr, 0, -0.085, -0.1, 0);
+        vb(rm, tan, 0, 0, 0, 0.038, 0.075, 0.07);
+        vb(rm, tan, 0, -0.06, 0.012, 0.038, 0.06, 0.07, 0.2);
+        vb(rm, tan, 0, -0.11, 0.035, 0.038, 0.055, 0.07, 0.38);
         vb(gr, poly, 0, -0.075, 0.09, 0.035, 0.1, 0.05, 0.3);
         vb(gr, metal, 0, -0.035, 0.03, 0.03, 0.006, 0.06);
         vb(gr, tan, 0, -0.02, 0.3, 0.045, 0.09, 0.25);
         vb(gr, poly, 0, -0.03, 0.43, 0.05, 0.12, 0.02);
         vb(gr, metal, 0, 0.047, -0.05, 0.026, 0.012, 0.26);
         vb(gr, metal, 0, 0.062, -0.05, 0.03, 0.02, 0.05);
-        const ring = new THREE.TorusGeometry(0.022, 0.005, 6, 18);
-        for (const rz of [-0.08, -0.02]) {
-            const t = new THREE.Mesh(ring, metal);
-            t.position.set(0, 0.092, rz);
-            gr.add(t);
-        }
+        // mira holográfica: marco rectangular con cristal
+        for (const sx of [-0.019, 0.019]) vb(gr, metal, sx, 0.091, -0.065, 0.006, 0.042, 0.05);
+        vb(gr, metal, 0, 0.114, -0.065, 0.044, 0.006, 0.05);
+        vb(gr, metal, 0, 0.074, -0.03, 0.04, 0.012, 0.03);
         vb(gr, metal, 0, 0.072, -0.05, 0.008, 0.012, 0.06);
-        const lens = new THREE.Mesh(new THREE.CircleGeometry(0.02, 16), lensM);
+        const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.032, 0.034), lensM);
         lens.position.set(0, 0.092, -0.08);
         gr.add(lens);
         const dot = new THREE.Mesh(new THREE.SphereGeometry(0.0018, 6, 4), dotM);
@@ -8938,28 +9234,42 @@ function buildViewModels() {
         gr.add(dot);
         vb(gr, metal, 0.031, 0.01, 0.02, 0.006, 0.02, 0.06);
         hand(gr, 0.005, -0.07, 0.1, [0.17, -0.42, 0.55]);
-        hand(gr, -0.01, -0.04, -0.38, [-0.32, -0.4, 0.05]);
+        lhand(gr, -0.01, -0.04, -0.38, [-0.32, -0.4, 0.05]);
     });
     make("shotgun", { x: 0.2, y: -0.22, z: -0.5 }, { x: 0, y: -0.075, z: -0.34 }, [0, 0.025, -0.72], [0.035, 0.03, -0.05], (gr) => {
         vb(gr, metal, 0, 0.0, -0.02, 0.055, 0.075, 0.32);
         vc(gr, metal, 0, 0.025, -0.42, 0.018, 0.6);
         vc(gr, metal, 0, -0.012, -0.36, 0.016, 0.48);
-        vb(gr, tan, 0, -0.012, -0.36, 0.06, 0.055, 0.2);
-        for (let i = 0; i < 6; i++) vb(gr, poly, 0, -0.012, -0.29 - i * 0.025, 0.064, 0.058, 0.006);
+        const pump = new THREE.Group();
+        gr.add(pump);
+        gr.userData.pump = pump;
+        vb(pump, tan, 0, -0.012, -0.36, 0.06, 0.055, 0.2);
+        for (let i = 0; i < 6; i++) vb(pump, poly, 0, -0.012, -0.29 - i * 0.025, 0.064, 0.058, 0.006);
         vb(gr, poly, 0, -0.07, 0.1, 0.035, 0.1, 0.05, 0.3);
         vb(gr, tan, 0, -0.03, 0.3, 0.048, 0.1, 0.26);
         vb(gr, poly, 0, -0.04, 0.44, 0.05, 0.13, 0.02);
         vb(gr, metal, 0, 0.05, -0.7, 0.008, 0.016, 0.008);
         vb(gr, metal, 0, 0.045, 0.05, 0.02, 0.01, 0.02);
         hand(gr, 0.005, -0.07, 0.11, [0.17, -0.42, 0.55]);
-        hand(gr, -0.005, -0.055, -0.36, [-0.32, -0.42, 0.05]);
+        lhand(gr.userData.pump, -0.005, -0.055, -0.36, [-0.32, -0.42, 0.05]);
+        gr.userData.lh = gr.userData.pump.children[gr.userData.pump.children.length - 1];
     });
     make("sniper", { x: 0.2, y: -0.23, z: -0.55 }, { x: 0, y: -0.105, z: -0.3 }, [0, 0.01, -0.95], [0.035, 0.03, -0.02], (gr) => {
         vb(gr, metal, 0, 0, -0.05, 0.055, 0.08, 0.4);
         vc(gr, metal, 0, 0.01, -0.62, 0.013, 0.65);
         vc(gr, poly, 0, 0.01, -0.94, 0.02, 0.06);
         vb(gr, poly, 0, -0.02, -0.4, 0.06, 0.06, 0.4);
-        vb(gr, poly, 0, -0.08, -0.05, 0.035, 0.08, 0.07);
+        const snm = magGroup(gr, 0, -0.08, -0.05, 0);
+        vb(snm, poly, 0, 0, 0, 0.035, 0.08, 0.07);
+        const bolt = new THREE.Group();
+        bolt.position.set(0.03, 0.03, 0.06);
+        vb(bolt, metal, 0.03, 0, 0, 0.06, 0.012, 0.012);
+        const knob = new THREE.Mesh(UNIT_SPH, metal);
+        knob.scale.setScalar(0.016);
+        knob.position.set(0.062, -0.006, 0);
+        bolt.add(knob);
+        gr.add(bolt);
+        gr.userData.bolt = bolt;
         vb(gr, poly, 0, -0.075, 0.12, 0.035, 0.1, 0.05, 0.3);
         vb(gr, poly, 0, -0.02, 0.32, 0.05, 0.12, 0.28);
         vb(gr, poly, 0, 0.04, 0.32, 0.03, 0.03, 0.18);
@@ -8973,7 +9283,7 @@ function buildViewModels() {
         gr.add(lens);
         for (const lx of [-0.06, 0.06]) vb(gr, metal, lx, -0.1, -0.55, 0.01, 0.14, 0.01, lx > 0 ? -0.4 : 0.4);
         hand(gr, 0.005, -0.075, 0.13, [0.17, -0.42, 0.55]);
-        hand(gr, -0.01, -0.06, -0.33, [-0.32, -0.42, 0.05]);
+        lhand(gr, -0.01, -0.06, -0.33, [-0.32, -0.42, 0.05]);
     });
     make("grenade", { x: 0.2, y: -0.2, z: -0.45 }, { x: 0.2, y: -0.2, z: -0.45 }, [0, 0, 0], [0, 0, 0], (gr) => {
         const b = new THREE.Mesh(UNIT_SPH, greenM);
@@ -8995,39 +9305,128 @@ function buildViewModels() {
     });
 }
 
+// Cómo patea cada arma: retroceso del modelo, cuánto sube y se mueve la mira, sacudida
+const WFX = {
+    pistol:  { kick: 1.0, rot: 0.16, up: 0.020, side: 0.006, keep: 0.25, shake: 0.03 },
+    smg:     { kick: 0.55, rot: 0.06, up: 0.009, side: 0.007, keep: 0.35, shake: 0.02 },
+    rifle:   { kick: 0.75, rot: 0.08, up: 0.013, side: 0.006, keep: 0.35, shake: 0.03 },
+    shotgun: { kick: 1.4, rot: 0.32, up: 0.05, side: 0.012, keep: 0.2, shake: 0.13 },
+    sniper:  { kick: 1.6, rot: 0.36, up: 0.06, side: 0.008, keep: 0.15, shake: 0.15 }
+};
+let recoilYaw = 0, sprintT = 0, lastShotAt = -9, cycleT = 9, vmRoll = 0;
+let reloadInfo = null;      // { w, t0, dur, empty, shells, stage, nextShell, sfx: Set }
+const smooth01 = (a, b, x) => { const t = THREE.MathUtils.clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+
+// sonidos de la recarga según el momento (u de 0 a 1)
+function reloadSfx(u) {
+    const R = reloadInfo;
+    const at = (k, x, fn) => { if (u >= x && !R.sfx.has(k)) { R.sfx.add(k); fn(); } };
+    at("out", 0.12, () => { mechClick(1900, 0.22); mechClick(900, 0.12, 0.05, 0.05); });
+    at("in", 0.62, () => { mechClick(1400, 0.32); mechClick(2600, 0.18, 0.03); });
+    if (R.empty) {
+        if (R.w === "pistol") { at("r1", 0.78, () => mechClick(2900, 0.26)); at("r2", 0.86, () => mechClick(3600, 0.3, 0, 0.03)); }
+        else if (R.w === "sniper") { at("r1", 0.74, () => mechClick(2400, 0.25)); at("r2", 0.84, () => mechClick(3000, 0.28)); }
+        else { at("r1", 0.76, () => mechClick(2200, 0.28)); at("r2", 0.85, () => mechClick(3200, 0.3, 0, 0.03)); }
+    }
+}
+
 function updateViewModel(dt) {
     updateFists(dt);
     for (const k in viewModels) viewModels[k].visible = (k === equipped) && !dead && !inCar() && !handsBusy() && !(k === "sniper" && adsT > 0.85);
     const gr = equipped ? viewModels[equipped] : null;
     vmLight.intensity = 0;
     if (!gr) { adsT = 0; return; }
-    equipAnim = Math.min(1, equipAnim + dt * 6);
-    recoil = Math.max(0, recoil - dt * 9);
+    const U = gr.userData;
+    equipAnim = Math.min(1, equipAnim + dt * 4.5);
+    recoil = Math.max(0, recoil - dt * 10);
     muzzleT = Math.max(0, muzzleT - dt);
+    cycleT += dt;
+    vmRoll *= Math.exp(-dt * 10);
     const ads = zooming && armedGun() && !reloading && equipped !== "grenade";
     adsT += ((ads ? 1 : 0) - adsT) * Math.min(1, dt * 12);
+    const sprinting = keys["shift"] && playerMoving && !ads && !reloading && elapsed - lastShotAt > 0.45 && !inCar();
+    sprintT += ((sprinting ? 1 : 0) - sprintT) * Math.min(1, dt * 8);
     vmSway.x *= Math.exp(-dt * 9);
     vmSway.y *= Math.exp(-dt * 9);
-    const fl = gr.userData.flash;
+    const fl = U.flash;
     fl.visible = muzzleT > 0;
     if (fl.visible) {
         fl.rotation.z = Math.random() * 6.28;
-        fl.scale.setScalar(rnd(0.7, 1.25));
-        vmLight.intensity = 4;
+        fl.scale.setScalar(rnd(0.75, 1.3) * (silenced() ? 0.35 : 1));
+        vmLight.intensity = silenced() ? 0.6 : 5;
     }
-    const b = gr.userData.base, a = gr.userData.ads;
-    const bobAmp = (1 - adsT * 0.85) * (playerMoving ? 1 : 0.15);
+    // ---- recarga ----
+    let tilt = 0, magOff = 0, magHidden = false, lhOff = null, slideBack = 0;
+    const R = reloadInfo && reloadInfo.w === equipped ? reloadInfo : null;
+    if (R && R.shells) {
+        // escopeta: se inclina y mete cartucho por cartucho
+        const t = elapsed - R.t0;
+        tilt = smooth01(0, 0.3, t) * (R.stage === "out" ? 1 - smooth01(R.outAt, R.outAt + 0.3, t) : 1);
+        const ph = R.stage === "load" ? ((elapsed - R.lastShell) / 0.48) : 1;
+        if (U.lh) {
+            const k = R.stage === "load" ? Math.sin(Math.min(1, ph) * Math.PI) : 0;
+            lhOff = v3(0.03 * k, -0.08 * k, 0.3 * k);
+        }
+    } else if (R) {
+        const u = THREE.MathUtils.clamp((elapsed - R.t0) / R.dur, 0, 1);
+        reloadSfx(u);
+        tilt = smooth01(0, 0.15, u) * (1 - smooth01(0.82, 1, u));
+        if (u < 0.12) magOff = 0;
+        else if (u < 0.3) magOff = Math.pow((u - 0.12) / 0.18, 2) * 0.35;
+        else if (u < 0.42) { magOff = 0.35; magHidden = true; }
+        else if (u < 0.62) magOff = 0.3 * (1 - smooth01(0.42, 0.62, u));
+        if (U.mag && U.lh) {
+            const m = U.mag.userData, rest = U.lh.userData.rest;
+            const grab = smooth01(0.04, 0.18, u) * (1 - smooth01(0.66, 0.82, u));
+            const carry = u > 0.22 && u < 0.64 ? (u < 0.3 ? magOff : u < 0.42 ? 0.3 : magOff) : 0;
+            lhOff = v3((m.home.x - rest.x - 0.02) * grab, (m.home.y - rest.y - 0.05) * grab, (m.home.z - rest.z + 0.02) * grab).addScaledVector(m.dir, carry);
+        }
+        if (R.empty) slideBack = u < 0.78 ? 1 : 1 - smooth01(0.84, 0.88, u);
+    } else if (inv.mag[equipped] === 0 && equipped === "pistol") slideBack = 1;
+    if (U.mag) {
+        const m = U.mag.userData;
+        U.mag.position.copy(m.home).addScaledVector(m.dir, magOff);
+        U.mag.visible = !magHidden;
+    }
+    if (U.lh) {
+        if (lhOff) U.lh.position.copy(lhOff); else U.lh.position.set(0, 0, 0);
+    }
+    // ---- ciclo después de disparar: corredera de la escopeta y cerrojo del francotirador ----
+    if (U.pump) {
+        let pk = 0;
+        if (cycleT > 0.22 && cycleT < 0.62) pk = Math.sin((cycleT - 0.22) / 0.4 * Math.PI);
+        if (R && R.shells && R.stage === "out" && R.empty) { const t = elapsed - R.outAt; if (t > 0 && t < 0.4) pk = Math.sin(t / 0.4 * Math.PI); }
+        U.pump.position.z = pk * 0.075;
+    }
+    if (U.bolt) {
+        let up = 0, back = 0;
+        const bt = R ? (R.empty ? (elapsed - R.t0) / R.dur - 0.66 : -1) * R.dur : cycleT - 0.2;
+        if (bt > 0 && bt < 0.75) {
+            up = smooth01(0, 0.12, bt) * (1 - smooth01(0.6, 0.72, bt));
+            back = smooth01(0.14, 0.3, bt) * (1 - smooth01(0.38, 0.55, bt));
+        }
+        U.bolt.rotation.z = up * 1.2;
+        U.bolt.position.z = 0.06 + back * 0.08;
+    }
+    // ---- posición final ----
+    const b = U.base, a = U.ads;
+    const bobAmp = (1 - adsT * 0.85) * (playerMoving ? 1 : 0.15) * (1 + sprintT * 0.6);
     const bobT = elapsed * (keys["shift"] ? 13 : 9);
     const bobX = Math.cos(bobT * 0.5) * 0.012 * bobAmp;
     const bobY = (playerMoving ? Math.abs(Math.sin(bobT * 0.5)) * 0.014 : Math.sin(elapsed * 1.6) * 0.0025) * bobAmp;
-    const k = adsT;
+    const k = adsT, e = 1 - equipAnim, eq = e * e;
+    const fx = WFX[equipped] || WFX.pistol;
     gr.position.set(
-        b.x + (a.x - b.x) * k + bobX - vmSway.x * (1 - k * 0.7),
-        b.y + (a.y - b.y) * k + bobY + vmSway.y * (1 - k * 0.7) - (1 - equipAnim) * 0.35 - (reloading ? 0.12 : 0),
-        b.z + (a.z - b.z) * k + recoil * (0.06 - k * 0.03)
+        b.x + (a.x - b.x) * k + bobX - vmSway.x * (1 - k * 0.7) - sprintT * 0.05 - tilt * 0.05,
+        b.y + (a.y - b.y) * k + bobY + vmSway.y * (1 - k * 0.7) - eq * 0.3 + tilt * 0.01 - sprintT * 0.04,
+        b.z + (a.z - b.z) * k + recoil * fx.kick * (0.055 - k * 0.025) + sprintT * 0.03 + tilt * 0.03
     );
-    gr.rotation.set(recoil * (0.12 - k * 0.07) + (reloading ? -0.5 : 0), vmSway.x * 1.5, -vmSway.x * 2 + (reloading ? 0.4 : 0) + bobX * 2);
-    if (gr.userData.slide) gr.userData.slide.position.z = gr.userData.slideZ + Math.min(1, recoil * 1.6) * 0.035;
+    gr.rotation.set(
+        recoil * fx.rot * (1 - k * 0.5) - eq * 0.9 - tilt * 0.16 - sprintT * 0.3,
+        vmSway.x * 1.5 + sprintT * 0.6 + tilt * 0.18,
+        -vmSway.x * 2 + bobX * 2 + vmRoll + tilt * 0.62 + sprintT * 0.3
+    );
+    if (U.slide) U.slide.position.z = U.slideZ + Math.max(Math.min(1, recoil * 1.6), slideBack) * 0.035;
 }
 
 function equipSlot(slot) {
@@ -9041,23 +9440,33 @@ function equipSlot(slot) {
     }
     equipped = (equipped === slot) ? null : slot;
     reloading = null;
+    reloadInfo = null;
     reloadUntil = 0;
     equipAnim = 0;
-    tone(300, 0.06, 0.05, "square");
+    if (equipped) { mechClick(1500, 0.16); mechClick(2600, 0.14, 0.12); }
+    else mechClick(1200, 0.12);
 }
 
 function holster() {
     equipped = null;
-    reloading = null;
+    reloading = null; reloadInfo = null;
 }
 
 function startReload() {
     if (!armedGun() || reloading) return;
     const w = WEAPONS[equipped];
     if (inv.mag[equipped] >= w.mag || inv.reserve[equipped] <= 0) return;
+    const empty = inv.mag[equipped] === 0;
     reloading = equipped;
-    reloadUntil = elapsed + w.reload;
-    tone(220, 0.08, 0.06, "square");
+    if (equipped === "shotgun") {
+        reloadInfo = { w: equipped, t0: elapsed, empty, shells: true, stage: "load", lastShell: elapsed + 0.3 - 0.48, outAt: 0, sfx: new Set() };
+        reloadUntil = Infinity;
+    } else {
+        const dur = w.reload + (empty ? 0.35 : 0);
+        reloadInfo = { w: equipped, t0: elapsed, dur, empty, sfx: new Set() };
+        reloadUntil = elapsed + dur;
+    }
+    mechClick(1100, 0.1);
 }
 
 function healPlayer() {
@@ -9072,12 +9481,29 @@ function healPlayer() {
 }
 
 function updateWeapons(dt) {
-    if (reloading && elapsed >= reloadUntil) {
+    const R = reloadInfo;
+    if (reloading && R && R.shells) {
+        const w = WEAPONS.shotgun;
+        if (R.stage === "load" && elapsed - R.lastShell >= 0.48) {
+            if (elapsed - R.t0 > 0.3 && inv.mag.shotgun < w.mag && inv.reserve.shotgun > 0) {
+                R.lastShell = elapsed;
+                inv.mag.shotgun++;
+                inv.reserve.shotgun--;
+                mechClick(1700, 0.24, 0.18); mechClick(800, 0.14, 0.2, 0.04);
+            }
+            if (inv.mag.shotgun >= w.mag || inv.reserve.shotgun <= 0) { R.stage = "out"; R.outAt = elapsed + 0.3; }
+        }
+        if (R.stage === "out" && elapsed >= R.outAt) {
+            if (R.empty && !R.sfx.has("pump")) { R.sfx.add("pump"); mechClick(1500, 0.3, 0.05); mechClick(2300, 0.32, 0.22); }
+            if (elapsed >= R.outAt + (R.empty ? 0.45 : 0.3)) { reloading = null; reloadInfo = null; }
+        }
+    } else if (reloading && elapsed >= reloadUntil) {
         const w = WEAPONS[reloading];
         const take = Math.min(w.mag - inv.mag[reloading], inv.reserve[reloading]);
         inv.mag[reloading] += take;
         inv.reserve[reloading] -= take;
         reloading = null;
+        reloadInfo = null;
     }
     if (mouseDown && armedGun() && WEAPONS[equipped].auto && !uiOpen) tryShoot();
 
@@ -9107,30 +9533,59 @@ function refreshSilencer() {
 function tryShoot() {
     if (!armedGun() || uiOpen) return;
     const w = WEAPONS[equipped];
+    // con la escopeta puedes cortar la recarga para disparar
+    if (reloading === "shotgun" && reloadInfo && reloadInfo.shells && inv.mag.shotgun > 0 && reloadInfo.stage === "load") {
+        reloading = null; reloadInfo = null; nextShotAt = Math.max(nextShotAt, elapsed + 0.15);
+    }
     if (elapsed < nextShotAt || reloading) return;
     if (inv.mag[equipped] <= 0) {
         if (inv.reserve[equipped] > 0) startReload();
-        else { toast("Sin munición"); nextShotAt = elapsed + 0.5; tone(150, 0.05, 0.05, "square"); }
+        else { toast("Sin munición"); nextShotAt = elapsed + 0.35; dryFire(); }
         return;
     }
     inv.mag[equipped]--;
     nextShotAt = elapsed + w.rate;
-
+    lastShotAt = elapsed;
+    cycleT = 0;
+    const fx = WFX[equipped] || WFX.pistol;
+    const aimK = zooming ? 0.6 : 1;
     recoil = 1;
-    recoilPitch += (equipped === "rifle" ? 0.012 : 0.02) * (zooming ? 0.6 : 1);
+    vmRoll += rnd(-0.04, 0.04) * fx.kick;
+    const up = fx.up * aimK * rnd(0.85, 1.15), side = rnd(-1, 1) * fx.side * aimK;
+    recoilPitch += up * (1 - fx.keep);
+    pitch = Math.min(1.4, pitch + up * fx.keep);
+    recoilYaw += side * 0.6;
+    yaw -= side * 0.4;
+    shake = Math.max(shake, fx.shake);
     muzzleT = 0.05;
     crossSpread = Math.min(1, crossSpread + 0.35);
     spawnCasing();
-    if (silenced()) { noiseBurst(0.06, 0.18, 1400); tone(320, 0.03, 0.03, "triangle"); }
-    else if (equipped === "pistol") noiseBurst(0.14, 0.45, 2500);
-    else if (equipped === "smg") noiseBurst(0.1, 0.35, 3200);
-    else if (equipped === "shotgun") noiseBurst(0.35, 0.7, 1200);
-    else if (equipped === "sniper") noiseBurst(0.5, 0.8, 1400);
-    else noiseBurst(0.2, 0.55, 1800);
-    netEmit("shot", { a: [camera.position.x, camera.position.y, camera.position.z], s: silenced() ? 1 : 0 });
-
+    gunSound(silenced() ? "silenced" : equipped, null, 1);
+    if (equipped === "shotgun") { mechClick(1500, 0.22, 0.3); mechClick(2300, 0.26, 0.48); }
+    if (equipped === "sniper") { mechClick(2300, 0.2, 0.22); mechClick(2900, 0.22, 0.42); mechClick(3300, 0.24, 0.62); }
+    if (inv.mag[equipped] <= 3 && inv.mag[equipped] > 0 && w.mag > 8) tone(2600, 0.03, 0.025, "square", 0.05);
+    muzzleSmoke();
     fireHitscan(w);
+    netEmit("shot", { a: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], b: [+lastShotEnd.x.toFixed(1), +lastShotEnd.y.toFixed(1), +lastShotEnd.z.toFixed(1)], s: silenced() ? 1 : 0, k: equipped });
     gunfire(silenced() ? 9 : 0);
+}
+
+// humito que sale del cañón después de disparar
+function muzzleSmoke() {
+    if (inCar() || silenced() && Math.random() < 0.5) return;
+    const p = gunPointWorld(viewModels[equipped].userData.muzzle, v3());
+    const mt = new THREE.SpriteMaterial({ map: smokeTexture(), color: 0xd8d4cc, transparent: true, opacity: 0.16, depthWrite: false });
+    const sp = new THREE.Sprite(mt);
+    sp.position.copy(p);
+    sp.scale.setScalar(0.12);
+    scene.add(sp);
+    const vx = rnd(-0.2, 0.2), vz = rnd(-0.2, 0.2);
+    effects.push({ obj: sp, t: 0, life: 0.9, update: (e, dt) => {
+        const k = e.t / e.life;
+        sp.position.x += vx * dt; sp.position.z += vz * dt; sp.position.y += 0.35 * dt;
+        sp.scale.setScalar(0.12 + k * 0.5);
+        mt.opacity = 0.16 * (1 - k);
+    }, dispose: () => mt.dispose() });
 }
 
 // Punto del arma (en coordenadas del mundo)
@@ -9167,12 +9622,40 @@ function spawnCasing() {
             const fh = floorHeight(e.obj.position.x, e.obj.position.z, e.obj.position.y + 0.3);
             if (e.obj.position.y < fh + 0.02) {
                 e.obj.position.y = fh + 0.02;
+                if (vel.y < -1) casingTink(e.obj.position);
                 vel.y = Math.abs(vel.y) * 0.3;
                 vel.x *= 0.5; vel.z *= 0.5;
                 spin.multiplyScalar(0.5);
             }
         }
     });
+}
+
+const lastShotEnd = new THREE.Vector3();
+// Lo que le pasa a una persona cuando le pega una bala (by = id del jugador remoto que disparó)
+function applyNpcHit(n, I, by) {
+    const local = !by;
+    if (n.kind === "guard" || n.kind === "thug") { n.alerted = true; n.calm = false; }
+    if (LAW[n.kind]) { n.suppressT = 1.5; n.thinkT = 0; }
+    if (by) addWoundMark(n, I.zone, I.point);
+    const dieNow = () => {
+        if (local) hitMarker(true);
+        if (I.blast) { killNpc(n, local, { type: "collapse" }); blastNpc(n, I.dir, I.bp, I.bu); }
+        else killNpc(n, local, { type: pickDeath(n, I.zone, I.dir) });
+        if (by) netTo(by, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z });
+    };
+    if (I.part === 2) {
+        dieNow();
+        if (local) { toast("¡Disparo a la cabeza!", 1.5); hitT = 0.25; hitColor = "#ff3030"; }
+        return;
+    }
+    n.hp -= I.dmg * (I.zone === "torso" ? 1 : 0.75);
+    if (local) { hitT = 0.15; hitColor = "#ffffff"; }
+    if (n.hp <= 0) { dieNow(); return; }
+    if (local) hitMarker(false);
+    npcHitReact(n, I.zone, I.dir, I.react);
+    if (n.kind === "civilian") panicNpc(n, 6);
+    else if (n.kind === "shop") scareNpc(n, 6);
 }
 
 function fireHitscan(w) {
@@ -9219,10 +9702,26 @@ function fireHitscan(w) {
             const t = raySphere(_o, _d, heli.x, heli.y, heli.z, 2.8);
             if (t !== null && t < bestT) { heliT = t; bestT = t; best = null; }
         }
+        // otros jugadores de la sala
+        const pv = netOn ? hitRemotePlayer(_o, _d, bestT) : null;
+        if (pv) { bestT = pv.t; best = null; heliT = null; }
         _p.copy(_o).addScaledVector(_d, bestT);
         if (pi < 3) addTracer(_m.clone(), _p.clone(), 0xfff2a0);
+        if (pi === 0) lastShotEnd.copy(_p);
+
+        if (pv) {
+            const dmg = Math.round(w.dmg * (pv.head ? 2 : 1) * 0.6);
+            netTo(pv.r.id, "pvp", { dmg, p: [+_o.x.toFixed(1), +_o.y.toFixed(1), +_o.z.toFixed(1)] });
+            burst(_p.clone(), 0xa01010, 6, 2.5, 0.04, 0.5, 1);
+            bloodMist(_p, _d, 1);
+            if (pi === 0) impactSound("flesh", _p);
+            hitMarker(false);
+            anyHit = true;
+            continue;
+        }
 
         if (heliT !== null) {
+            if (pi === 0) impactSound("metal", _p);
             damageHeli(w.dmg);
             burst(_p.clone(), 0xffd070, 4, 3, 0.04, 0.2, 0.5);
             anyHit = true;
@@ -9237,33 +9736,26 @@ function fireHitscan(w) {
                 }
             }
             burst(_p.clone(), 0xa01010, part === 2 ? 14 : 6, part === 2 ? 3.5 : 2.5, 0.04, 0.5, 1);
-            if (best.kind === "guard" || best.kind === "thug") { best.alerted = true; best.calm = false; }
-            if (LAW[best.kind]) { best.suppressT = 1.5; best.thinkT = 0; }
+            if (pi === 0) impactSound("flesh", _p);
+            bloodMist(_p, _d, part === 2 ? 1.6 : 1);
             const zone = npcHitZone(best, _p, bestSph, _o, _d);
             addWoundMark(best, zone, _p);
             // escopeta de cerca o francotirador: el cuerpo sale volando
             const blast = (equipped === "shotgun" && bestT < 9) || equipped === "sniper";
-            const dieNow = () => {
-                if (blast) { killNpc(best, true, { type: "collapse" }); blastNpc(best, _d, equipped === "sniper" ? 6 : 9 - bestT * 0.4, equipped === "sniper" ? 2 : 2.8); }
-                else killNpc(best, true, { type: pickDeath(best, zone, _d) });
+            const info = {
+                dmg: w.dmg, part, zone, dir: _d.clone(), point: _p.clone(), blast,
+                bp: equipped === "sniper" ? 6 : 9 - bestT * 0.4, bu: equipped === "sniper" ? 2 : 2.8,
+                react: w.dmg / 45 * (w.pellets ? 0.4 : 1), weapon: equipped
             };
-            if (part === 2) {
-                dieNow();
-                toast("¡Disparo a la cabeza!", 1.5);
-                hitT = 0.25; hitColor = "#ff3030";
-            } else {
-                best.hp -= w.dmg * (zone === "torso" ? 1 : 0.75);
-                hitT = 0.15; hitColor = "#ffffff";
-                if (best.hp <= 0) dieNow();
-                else {
-                    npcHitReact(best, zone, _d, w.dmg / 45 * (w.pellets ? 0.4 : 1));
-                    if (best.kind === "civilian") panicNpc(best, 6);
-                    else if (best.kind === "shop") scareNpc(best, 6);
-                }
-            }
+            if (best.puppet) {
+                // no es tuyo: se le avisa a quien lo mueve
+                hitPuppet(best, { dmg: info.dmg, part, zone, d: [info.dir.x, info.dir.y, info.dir.z], p: [_p.x, _p.y, _p.z], blast: blast ? 1 : 0, bp: info.bp, bu: info.bu, react: info.react, w: equipped });
+                if (part === 2) { toast("¡Disparo a la cabeza!", 1.5); hitT = 0.25; hitColor = "#ff3030"; } else { hitT = 0.15; hitColor = "#ffffff"; hitMarker(false); }
+            } else applyNpcHit(best, info, null);
             anyHit = true;
         } else if (bestT < w.range - 0.01) {
             const n = hitNormal(wallHit, _p);
+            if (pi === 0) impactSound(wallHit && (wallHit.carRef || wallHit.car || wallHit.truck) ? "metal" : "concrete", _p);
             if (wallHit && wallHit.glassCase) breakGlass(wallHit.glassCase);
             else if (wallHit && wallHit.truck) damageTruck(w.dmg);
             else if (wallHit && wallHit.carRef) { damageCar(wallHit.carRef, w.dmg); burst(_p.clone(), 0xffe08a, 3, 3, 0.025, 0.15, 0.5); }
@@ -9276,8 +9768,7 @@ function fireHitscan(w) {
         }
     }
     if (anyHit) tone(900, 0.05, 0.06, "square");
-    if (equipped === "sniper") { recoilPitch += 0.05; shake = Math.max(shake, 0.15); }
-    if (equipped === "shotgun") { recoilPitch += 0.04; shake = Math.max(shake, 0.12); }
+
 }
 
 // Todos los que escuchan un disparo reaccionan
@@ -9372,9 +9863,9 @@ function updateGrenades(dt) {
     }
 }
 
-function explode(pos, R, big, fromNet) {
-    if (!fromNet) netEmit("boom", { p: [pos.x, pos.y, pos.z] });
-    noiseBurst(big ? 1.4 : 0.9, 0.9, big ? 380 : 500);
+function explode(pos, R, big, fromNet, by) {
+    if (!fromNet) netEmit("boom", { p: [pos.x, pos.y, pos.z], R, big: big ? 1 : 0 });
+    boomSound(pos, big ? 1.4 : 1);
     shake = Math.max(shake, big ? 1.1 : 0.8);
 
     const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.9 }));
@@ -9395,7 +9886,7 @@ function explode(pos, R, big, fromNet) {
     const centre = v3(pos.x, pos.y + 0.5, pos.z);
     const target = new THREE.Vector3();
     for (const n of npcs) {
-        if (!n.alive) continue;
+        if (!n.alive || n.puppet) continue;
         const np = n.group.position;
         const d = Math.hypot(np.x - pos.x, np.z - pos.z);
         if (n.kind === "civilian" && d < 70) panicNpc(n, 10);
@@ -9405,7 +9896,8 @@ function explode(pos, R, big, fromNet) {
             if (!segmentClear(centre, target)) continue;
             n.hp -= 140 * (1 - d / R);
             if (n.hp <= 0) {
-                killNpc(n, true, { type: "collapse" });
+                killNpc(n, !fromNet, { type: "collapse" });
+                if (fromNet && by) netTo(by, "npcDied", { kind: n.kind, x: np.x, z: np.z });
                 const ex = np.x - pos.x, ez = np.z - pos.z, el = Math.hypot(ex, ez) || 1;
                 blastNpc(n, { x: ex / el, z: ez / el }, 4 + 11 * (1 - d / R), 4 + 6 * (1 - d / R));
             } else { scareNpc(n, 5); npcHitReact(n, "torso", { x: np.x - pos.x, y: 0, z: np.z - pos.z }, 1.2); }
@@ -9415,6 +9907,7 @@ function explode(pos, R, big, fromNet) {
         if (!gc.broken && Math.abs(pos.y) < 3 && Math.hypot(gc.pos.x - pos.x, gc.pos.z - pos.z) < R * 0.8) breakGlass(gc);
     }
     if (pos.y > -2) for (const c of cars) {
+        if (c.puppet) continue;
         const d = Math.hypot(c.x - pos.x, c.z - pos.z);
         if (d < R && !c.wreck) damageCar(c, 520 * (1 - d / R));
     }
@@ -9428,12 +9921,56 @@ function explode(pos, R, big, fromNet) {
 }
 
 // ---------- EFECTOS ----------
-function addTracer(a, b, color) {
-    const geo = new THREE.BufferGeometry().setFromPoints([a, b]);
-    const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75, blending: THREE.AdditiveBlending });
+// Trazadora: una raya de luz que viaja rápido por el camino de la bala
+function addTracer(a, b, color, speed) {
+    const len = a.distanceTo(b);
+    if (len < 0.5) return;
+    const dir = b.clone().sub(a).divideScalar(len);
+    const v = speed || 420, streak = Math.min(7, len * 0.6);
+    const pos = new Float32Array(6);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    const m = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false });
     const line = new THREE.Line(geo, m);
+    line.frustumCulled = false;
     scene.add(line);
-    effects.push({ obj: line, t: 0, life: 0.06, update: (e) => { m.opacity = 0.75 * (1 - e.t / 0.06); }, dispose: () => { geo.dispose(); m.dispose(); } });
+    const life = len / v + 0.03;
+    const step = (t) => {
+        const head = Math.min(len, t * v + 1.2), tail = Math.max(0, head - streak);
+        pos[0] = a.x + dir.x * tail; pos[1] = a.y + dir.y * tail; pos[2] = a.z + dir.z * tail;
+        pos[3] = a.x + dir.x * head; pos[4] = a.y + dir.y * head; pos[5] = a.z + dir.z * head;
+        geo.attributes.position.needsUpdate = true;
+    };
+    step(0);
+    effects.push({ obj: line, t: 0, life, update: (e) => { step(e.t); m.opacity = 0.9 * (1 - Math.max(0, e.t - len / v) / 0.03); }, dispose: () => { geo.dispose(); m.dispose(); } });
+}
+
+// Nube de sangre al recibir un balazo (sale hacia atrás del impacto)
+function bloodMist(p, d, k) {
+    const mt = new THREE.SpriteMaterial({ map: smokeTexture(), color: 0x7a0a0a, transparent: true, opacity: 0.55, depthWrite: false });
+    const sp = new THREE.Sprite(mt);
+    sp.position.copy(p);
+    sp.scale.setScalar(0.25 * k);
+    scene.add(sp);
+    const vx = d.x * 1.6, vy = d.y * 1.6 + 0.2, vz = d.z * 1.6;
+    effects.push({ obj: sp, t: 0, life: 0.45, update: (e, dt) => {
+        const q = e.t / e.life;
+        sp.position.x += vx * dt; sp.position.y += vy * dt - q * dt; sp.position.z += vz * dt;
+        sp.scale.setScalar((0.25 + q * 0.7) * k);
+        mt.opacity = 0.55 * (1 - q);
+    }, dispose: () => mt.dispose() });
+}
+
+// Fogonazo de las armas de los enemigos (para que veas de dónde te disparan)
+let npcFlashMat = null;
+function npcMuzzle(p) {
+    if (!npcFlashMat) npcFlashMat = new THREE.SpriteMaterial({ map: flashTexture(), color: 0xffd9a0, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    const sp = new THREE.Sprite(npcFlashMat);
+    sp.position.copy(p);
+    sp.scale.setScalar(rnd(0.5, 0.8));
+    sp.material.rotation = Math.random() * 6.28;
+    scene.add(sp);
+    effects.push({ obj: sp, t: 0, life: 0.05 });
 }
 
 function addSpark(p, color) {
@@ -9714,6 +10251,11 @@ function punchSound() {
 function punchNpc(n, fx, fz) {
     punchSound();
     hitT = 0.15; hitColor = "#ffffff";
+    if (n.puppet) {
+        netTo(n.owner, "npcPunch", { id: n.nid, fx, fz });
+        burst(v3(n.group.position.x, n.group.position.y + 1.6, n.group.position.z), 0xa01010, 3, 1.5, 0.03, 0.3, 0.6);
+        return;
+    }
     n.hp -= 34;
     burst(v3(n.group.position.x, n.group.position.y + 1.6, n.group.position.z), 0xa01010, 3, 1.5, 0.03, 0.3, 0.6);
     if (n.hp <= 0) {
@@ -9891,6 +10433,10 @@ function makeHingedDoor(g, L2W, odd, hx, lz, width, height, material, dir, opts)
 }
 const stealthDoors = [];
 function updateStealthDoors(dt) {
+    for (const s of shops) {
+        const S = s.safe;
+        if (S && S.piv) { const t = S.open ? -1.6 : 0; if (Math.abs(S.piv.rotation.y - t) > 0.001) S.piv.rotation.y += (t - S.piv.rotation.y) * Math.min(1, dt * 3); }
+    }
     for (const d of stealthDoors) {
         if (Math.abs(d.ang - d.target) > 0.001) {
             d.ang += (d.target - d.ang) * Math.min(1, dt * 6);
@@ -9972,7 +10518,7 @@ function addShopDoorAndBackRoom(ctx) {
         st.position.set(sx - 0.3 + (i % 3) * 0.3, 0.32 + Math.floor(i / 3) * 0.12, sz + 0.1);
         g.add(st); stacks.push(st);
     }
-    const code = String(1000 + Math.floor(Math.random() * 9000));
+    const code = String(1000 + (Math.abs(Math.imul(Math.round(shop.x * 13 + shop.z * 7) | 0, 2654435761)) % 9000));
     shop.safe = { piv: sdPiv, dial, stacks, code, known: false, open: false, crack: 0, take: 0, taken: false, cash: 0,
         reset() { this.open = false; this.crack = 0; this.take = 0; this.taken = false; this.piv.rotation.y = 0; this.cash = Math.round(rnd(...SAFE_CASH[type]) / 10) * 10; this.stacks.forEach((m) => { m.visible = true; }); } };
     shop.safe.reset();
@@ -10437,8 +10983,10 @@ function updateBomb(dt) {
 // =====================================================================
 // DAÑO, MUERTE Y HOSPITAL
 // =====================================================================
-function damagePlayer(amount) {
+function damagePlayer(amount, fromPos) {
     if (dead || amount <= 0 || godMode) return;
+    if (fromPos) damageIndicator(fromPos);
+    if (actx) { thump(actx.currentTime, 110, 50, 0.12, 0.35); noiseHit(actx.currentTime, 0.08, 0.3, "lowpass", 700); }
     if (armor > 0) {
         const a = Math.min(armor, amount);
         armor -= a;
@@ -10482,7 +11030,7 @@ function respawn() {
     health = 100;
     armor = 0;
     equipped = null;
-    reloading = null;
+    reloading = null; reloadInfo = null;
     player.position.set(HOSPITAL_SPAWN.x, 0, HOSPITAL_SPAWN.z);
     ensureStartAmmo();
     velocityY = 0;
@@ -10724,7 +11272,7 @@ function buyProperty(def) {
         if (!res.ok) { cash += def.price; toast(res.msg || "No se pudo comprar", 3); return; }
         cashSound();
         toast("🏢 ¡" + def.name + " ahora es de tu banda!", 4);
-        if (hud.panel && hud.panel.style.display === "block") renderPhone();
+        if (phoneOpen) renderPhone();
     });
 }
 
@@ -10781,28 +11329,212 @@ function callVehicle(i) {
 }
 
 // ---------- PANELES ----------
-function panelTitle(p, text, color) { el("div", "font-size:26px;font-weight:bold;color:" + (color || "#e5c44d") + ";", p, text); }
+function panelTitle(p, text, color) { el("div", "font-family:Anton,Impact,sans-serif;font-size:32px;line-height:1.1;letter-spacing:.01em;margin-bottom:4px;color:" + (color || "#ffb547") + ";", p, text); }
 function panelClose(p) {
-    const close = el("button", "margin-top:14px;width:100%;padding:10px;border-radius:8px;border:none;font-weight:bold;font-size:16px;cursor:pointer;background:#555;color:#fff;", p, "Cerrar (Esc)");
+    const close = el("button", "margin-top:16px;width:100%;padding:11px;border-radius:12px;border:none;font:700 15px 'DM Sans',sans-serif;cursor:pointer;background:rgba(255,241,222,.1);color:#fff1de;", p, "Cerrar (Esc)");
     close.addEventListener("click", closePanel);
 }
 function row(p) { return el("div", "display:flex;align-items:center;gap:12px;padding:9px 0;border-top:1px solid rgba(255,255,255,.15);", p); }
 
 const PHONE_TABS = [["imperio", "Imperio"], ["props", "Propiedades"], ["autos", "Autos"], ["golpes", "Golpes"], ["ropa", "Ropa"], ["banda", "Banda"]];
 
+// =====================================================================
+// TELÉFONO: pantalla de inicio con apps, barra de estado y navegación
+// (P abre y cierra · flechas y Enter en el inicio · Retroceso para volver)
+// =====================================================================
+const PHONE_ICONS = {
+    imperio: '<path d="M3 17h18l-1.5-9-4.5 4-3-6-3 6-4.5-4z"/><path d="M4 20h16"/>',
+    props: '<path d="M4 21V7l7-4v18"/><path d="M11 21V10l9 3v8"/><path d="M7 9v.01M7 13v.01M7 17v.01M15 15v.01M15 18v.01"/>',
+    autos: '<path d="M3 15l2-6h14l2 6v4H3z"/><circle cx="7.5" cy="17" r="1.6"/><circle cx="16.5" cy="17" r="1.6"/><path d="M5 12h14"/>',
+    golpes: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+    ropa: '<path d="M8 3l4 3 4-3 5 4-3 4-2-1v11H8V10l-2 1-3-4z"/>',
+    banda: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.5 2.7-6 6-6s6 2.5 6 6"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 14.2c2.9.3 5 2.4 5 5.8"/>',
+    mapa: '<path d="M12 21s-7-6.2-7-11.5A7 7 0 0 1 19 9.5C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>',
+    contactos: '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"/>',
+    mensajes: '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>',
+    ajustes: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/>'
+};
+const PHONE_APPS = [
+    ["imperio", "Imperio", "#ffb547", "#ff5c8a"], ["props", "Propiedades", "#35e0d0", "#2a7bbf"], ["autos", "Autos", "#ff5c8a", "#a23ad8"],
+    ["golpes", "Golpes", "#ff6b3d", "#b3123d"], ["ropa", "Ropa", "#c18bff", "#5b3bd1"], ["banda", "Banda", "#7ee08a", "#1d8a6b"],
+    ["mapa", "Mapa", "#5ab8ff", "#2546c9"], ["contactos", "Contactos", "#9be37a", "#2f9e44"], ["mensajes", "Mensajes", "#ffe27a", "#e08a1c"],
+    ["ajustes", "Ajustes", "#c9c3d6", "#5d5670"]
+];
+const phoneLog = [];      // mensajes recibidos (chat de la banda y avisos importantes)
+let phoneOpen = false, phoneView = "home", phoneSel = 0, phoneUnread = 0;
+function phoneMsg(from, text, mine) {
+    phoneLog.push({ from, text, mine: !!mine, at: dayHour() });
+    if (phoneLog.length > 60) phoneLog.shift();
+    if (!(phoneOpen && phoneView === "mensajes")) { phoneUnread++; if (!mine) tone(1320, 0.07, 0.04, "sine"); }
+    else renderPhone();
+}
+function phoneClock() {
+    const h = dayHour(), hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
+    return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+}
+function buildPhone() {
+    if (hud.phone) return;
+    const ph = el("div", "", hud.root);
+    ph.className = "phone";
+    const scr = el("div", "", ph);
+    scr.className = "ph-screen";
+    const st = el("div", "", scr);
+    st.className = "ph-status";
+    hud.phClock = el("span", "", st);
+    el("span", "", st).className = "ph-notch";
+    el("span", "", st).innerHTML = '<svg viewBox="0 0 24 12" width="34" height="14"><g fill="currentColor"><rect x="0" y="8" width="3" height="4" rx="1"/><rect x="4.5" y="5.5" width="3" height="6.5" rx="1"/><rect x="9" y="3" width="3" height="9" rx="1"/></g><rect x="15" y="2" width="8" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="16.5" y="3.5" width="4.2" height="6" rx="1" fill="currentColor"/></svg>';
+    hud.phView = el("div", "", scr);
+    hud.phView.className = "ph-view";
+    el("div", "", scr).className = "ph-homebar";
+    hud.phone = ph;
+}
+function openPhone(app) {
+    buildPhone();
+    if (dead) return;
+    uiOpen = true; phoneOpen = true; mouseDown = false; zooming = false;
+    document.exitPointerLock();
+    hud.prompt.style.opacity = 0;
+    phoneView = app || "home";
+    hud.phone.classList.add("open");
+    hud.root.classList.add("phone-on");
+    mechClick(2600, 0.08); tone(880, 0.05, 0.03, "sine", 0.03);
+    renderPhone();
+}
+function closePhone() {
+    if (!phoneOpen) return;
+    phoneOpen = false;
+    hud.phone.classList.remove("open");
+    hud.root.classList.remove("phone-on");
+    tone(660, 0.05, 0.03, "sine");
+}
+function phoneGo(view) {
+    phoneView = view;
+    if (view !== "home") phoneTab = view;
+    tickSound();
+    renderPhone();
+    hud.phView.scrollTop = 0;
+}
 function renderPhone() {
-    const p = hud.panel;
-    p.innerHTML = "";
-    panelTitle(p, "📱 TELÉFONO", "#8ecbff");
-    const tabs = el("div", "display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;", p);
-    for (const [id, label] of PHONE_TABS) {
-        const b = el("button", "padding:7px 12px;border-radius:16px;border:none;cursor:pointer;font-weight:bold;" +
-            (phoneTab === id ? "background:#8ecbff;color:#111;" : "background:#333;color:#ddd;"), tabs, label);
-        b.addEventListener("click", () => { phoneTab = id; renderPhone(); });
+    if (!phoneOpen) return;
+    setText(hud.phClock, phoneClock());
+    const v = hud.phView;
+    v.innerHTML = "";
+    if (phoneView === "home") {
+        v.className = "ph-view ph-home";
+        const top = el("div", "", v);
+        top.className = "ph-lock";
+        el("div", "", top, phoneClock()).className = "ph-big";
+        el("div", "", top, "Costa Neón · " + (netOn ? "Sala " + roomCode : "Juego individual")).className = "ph-date";
+        const grid = el("div", "", v);
+        grid.className = "ph-grid";
+        PHONE_APPS.forEach(([id, label, c1, c2], i) => {
+            const b = el("button", "", grid);
+            b.className = "ph-app" + (i === phoneSel ? " sel" : "");
+            const ic = el("span", "background:linear-gradient(150deg," + c1 + "," + c2 + ");", b);
+            ic.className = "ph-ico";
+            ic.innerHTML = '<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + PHONE_ICONS[id] + "</svg>";
+            if (id === "mensajes" && phoneUnread) el("i", "", ic, String(phoneUnread)).className = "ph-badge";
+            el("span", "", b, label).className = "ph-label";
+            b.addEventListener("click", () => { phoneSel = i; openApp(id); });
+        });
+        el("div", "", v, "Flechas y Enter para elegir · P para guardar el teléfono").className = "ph-hint";
+        return;
     }
-    const body = el("div", "", p);
-    ({ imperio: phoneEmpire, props: phoneProps, autos: phoneCars, golpes: phoneHeists, ropa: phoneClothes, banda: phoneCrew })[phoneTab](body);
-    panelClose(p);
+    v.className = "ph-view ph-appview";
+    const app = PHONE_APPS.find((a) => a[0] === phoneView) || PHONE_APPS[0];
+    const head = el("div", "background:linear-gradient(150deg," + app[2] + "," + app[3] + ");", v);
+    head.className = "ph-head";
+    const back = el("button", "", head);
+    back.className = "ph-back";
+    back.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M15 5l-7 7 7 7"/></svg>';
+    back.addEventListener("click", () => phoneGo("home"));
+    el("div", "", head, app[1]).className = "ph-title";
+    const body = el("div", "", v);
+    body.className = "ph-body";
+    const fn = { imperio: phoneEmpire, props: phoneProps, autos: phoneCars, golpes: phoneHeists, ropa: phoneClothes, banda: phoneCrew, contactos: phoneContacts, mensajes: phoneMessages, ajustes: phoneSettings }[phoneView];
+    if (fn) fn(body);
+}
+function openApp(id) {
+    if (id === "mapa") { closePanel(); toggleMap(); return; }
+    phoneGo(id);
+}
+function phoneKey(k) {
+    if (k === "backspace") { if (phoneView !== "home") phoneGo("home"); return true; }
+    if (phoneView !== "home") return false;
+    const cols = 3, n = PHONE_APPS.length;
+    if (k === "arrowright" || k === "d") phoneSel = (phoneSel + 1) % n;
+    else if (k === "arrowleft" || k === "a") phoneSel = (phoneSel - 1 + n) % n;
+    else if (k === "arrowdown" || k === "s") phoneSel = Math.min(n - 1, phoneSel + cols);
+    else if (k === "arrowup" || k === "w") phoneSel = Math.max(0, phoneSel - cols);
+    else if (k === "enter" || k === "e") { openApp(PHONE_APPS[phoneSel][0]); return true; }
+    else return false;
+    tickSound();
+    renderPhone();
+    return true;
+}
+function phoneContacts(p) {
+    const card = (name, sub, color, btnLabel, enabled, onClick) => {
+        const r = row(p);
+        el("div", "width:38px;height:38px;border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;font-weight:700;color:#170a26;background:" + color + ";", r, name[0]);
+        const info = el("div", "flex:1;min-width:0;", r);
+        el("div", "font-weight:700;", info, name);
+        el("div", "font-size:12px;opacity:.7;", info, sub);
+        panelButton(r, btnLabel, enabled, onClick);
+    };
+    const hidden = wanted > 0 && elapsed - lastSeenAt > 6;
+    const fee = 2500 * wanted;
+    card("Licenciado Ortega", wanted ? (hidden ? "Te quita las estrellas por " + fmt(fee) : "Primero piérdeles la vista a los policías") : "Abogado. Llámalo si te busca la policía.", "#ffb547",
+        "Llamar", wanted > 0 && hidden && cash >= fee, () => {
+            cash -= fee; clearWanted(false); cashSound();
+            phoneMsg("Licenciado Ortega", "Listo. Hablé con unos amigos en la comandancia. Ya no te buscan.");
+            toast("📞 El abogado arregló todo: ya no te busca la policía", 3.5);
+            renderPhone();
+        });
+    card("Taller Turbo", profile.cars.length ? "Te trae uno de tus autos" : "Aún no tienes autos propios", "#35e0d0", "Pedir auto", profile.cars.length > 0 && owns("garage"), () => phoneGo("autos"));
+    card("Doctora Ríos", inv.medkits ? "Tienes " + inv.medkits + " botiquín(es)" : "Cura a domicilio por $800", "#ff5c8a", "Curarme", health < 100 && cash >= 800, () => {
+        cash -= 800; health = 100; cashSound(); toast("❤️ La doctora te curó", 2.5); renderPhone();
+    });
+}
+function phoneMessages(p) {
+    phoneUnread = 0;
+    const list = el("div", "display:flex;flex-direction:column;gap:8px;margin-bottom:10px;", p);
+    if (!phoneLog.length) el("div", "opacity:.7;font-size:13px;text-align:center;margin:20px 0;", list, netOn ? "Aún no hay mensajes. Escríbele a tu banda." : "Aquí llegan los mensajes de tu banda cuando juegas en una sala.");
+    for (const m of phoneLog.slice(-30)) {
+        const b = el("div", "max-width:82%;padding:8px 11px;border-radius:14px;font-size:13px;line-height:1.35;" + (m.mine ? "align-self:flex-end;background:#35e0d0;color:#170a26;border-bottom-right-radius:4px;" : "align-self:flex-start;background:rgba(255,241,222,.12);border-bottom-left-radius:4px;"), list);
+        if (!m.mine) el("div", "font-size:11px;font-weight:700;opacity:.75;margin-bottom:2px;", b, m.from);
+        el("div", "", b, m.text);
+    }
+    if (netOn) {
+        const f = el("div", "display:flex;gap:6px;position:sticky;bottom:0;", p);
+        const inp = el("input", "flex:1;min-width:0;padding:9px 12px;border-radius:18px;border:none;background:rgba(255,241,222,.14);color:#fff1de;font:500 14px 'DM Sans',sans-serif;outline:none;", f);
+        inp.placeholder = "Escribe a tu banda…";
+        inp.maxLength = 120;
+        const send = () => {
+            const t = inp.value.trim();
+            if (!t || !socket) return;
+            socket.emit("chat", t);
+            inp.value = "";
+        };
+        inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); send(); } e.stopPropagation(); });
+        panelButton(f, "Enviar", true, send);
+        setTimeout(() => inp.focus(), 30);
+    }
+    setTimeout(() => { hud.phView.scrollTop = hud.phView.scrollHeight; }, 0);
+}
+function phoneSettings(p) {
+    const r1 = row(p);
+    el("div", "flex:1;", r1, "Gráficos");
+    for (let q = 0; q < 3; q++) panelButton(r1, ["Bajos", "Medios", "Altos"][q], quality !== q, () => { setQuality(q, true); renderPhone(); });
+    const slider = (label, min, max, step, val, onIn) => {
+        const r = row(p);
+        el("div", "flex:1;", r, label);
+        const s = el("input", "width:130px;accent-color:#35e0d0;", r);
+        s.type = "range"; s.min = min; s.max = max; s.step = step; s.value = val;
+        s.addEventListener("input", () => onIn(+s.value));
+    };
+    slider("Volumen", 0, 1.5, 0.05, audioOut ? audioOut.gain.value : 0.95, (v) => { if (audioOut) audioOut.gain.value = v; profile.vol = v; saveGame(); });
+    slider("Sensibilidad del mouse", 0.4, 2, 0.05, profile.sens || 1, (v) => { profile.sens = v; saveGame(); });
+    el("div", "font-size:12px;opacity:.6;margin-top:12px;line-height:1.5;", p, "Controles: WASD mover · Shift correr · Clic disparar · Clic derecho apuntar · R recargar · E usar · F auto · M mapa · Tab banda");
 }
 
 function phoneEmpire(p) {
@@ -11738,10 +12470,12 @@ function netStart(mode, code) {
                     finish(res || { ok: false, msg: "No se pudo entrar" });
                     return;
                 }
+                const first = !netOn;
                 netOn = true;
                 roomCode = res.code;
                 myId = res.id;
                 if (res.crew) crew = res.crew;
+                if (first) netJoined(res); else { hostId = res.host || hostId; if (res.world) for (const k in res.world) applyWS(k, res.world[k]); }
                 finish(res);
             });
         });
@@ -11755,11 +12489,20 @@ function netStart(mode, code) {
             }
         });
         socket.on("crew", (c) => { crew = c; });
+        socket.on("snap", (d) => netSnap(d));
+        socket.on("ws", (e) => applyWS(e.k, e.v));
+        socket.on("host", (id) => { if (id && id !== hostId) { hostId = id; if (id === myId) for (const c of traffic) delete c.netS; } });
         socket.on("event", (e) => handleNetEvent(e));
-        socket.on("joined", (p) => toast("👋 " + p.name + " se unió a la banda", 3));
-        socket.on("left", (p) => { toast(p.name + " salió de la sala", 3); removeRemote(p.id); });
+        socket.on("joined", (p) => { toast("👋 " + p.name + " se unió a la banda", 3); phoneMsg("Sala " + roomCode, p.name + " entró a la sala."); });
+        socket.on("left", (p) => {
+            toast(p.name + " salió de la sala", 3);
+            removeRemote(p.id);
+            removeHeliPuppet(p.id);
+            for (const [k, o] of [...puppets]) if (o.owner === p.id) { puppets.delete(k); if (o.group) removeNpc(o); else if (o !== vehicle) removeCar(o); }
+            phoneMsg("Sala " + roomCode, p.name + " salió de la sala.");
+        });
         socket.on("outfit", (p) => { const r = remotes.get(p.id); if (r) { removeRemote(p.id); } });
-        socket.on("chat", (m) => toast("💬 " + m.name + ": " + m.text, 4));
+        socket.on("chat", (m) => { const mine = m.id === myId; if (!mine) toast("💬 " + m.name + ": " + m.text, 4); phoneMsg(m.name, m.text, mine); });
         socket.on("disconnect", () => { if (netOn) toast("Se perdió la conexión. Reintentando…", 3); });
     });
 }
@@ -11857,14 +12600,37 @@ function netUpdate(dt) {
         });
     }
     for (const r of remotes.values()) updateRemote(r, dt);
+    netWorldUpdate(dt);
 }
 
 function handleNetEvent(e) {
     const pp = player.position;
     if (e.type === "shot" && e.a) {
         const d = Math.hypot(e.a[0] - pp.x, e.a[2] - pp.z);
-        noiseBurst(0.14, (e.s ? 0.08 : 0.35) * Math.max(0, 1 - d / (e.s ? 30 : 120)), e.s ? 1400 : 2400);
-        if (d < 150) burst(v3(e.a[0], e.a[1] - 0.2, e.a[2]), 0xffd070, 3, 1, 0.05, 0.08, 0);
+        gunSound(e.s ? "silenced" : (e.k || "pistol"), v3(e.a[0], e.a[1], e.a[2]), 1);
+        const r = remotes.get(e.from);
+        const gp = r ? v3(r.x - Math.sin(r.yaw) * 0.6, r.y + 1.45, r.z - Math.cos(r.yaw) * 0.6) : v3(e.a[0], e.a[1] - 0.25, e.a[2]);
+        if (d < 150 && !e.s) npcMuzzle(gp);
+        if (e.b && d < 220) addTracer(gp, v3(e.b[0], e.b[1], e.b[2]), 0xfff2a0);
+        gunfireAt(v3(e.a[0], 0, e.a[2]), e.s ? 9 : 0);
+    } else if (e.type === "npcHit") { onNpcHit(e);
+    } else if (e.type === "npcRun") { onNpcRun(e);
+    } else if (e.type === "npcPunch") { onNpcPunch(e);
+    } else if (e.type === "npcDied") { onNpcDied(e);
+    } else if (e.type === "carHit") { const c = ownedCar(e.id); if (c) damageCar(c, e.a);
+    } else if (e.type === "carTake") { const c = ownedCar(e.id); if (c && c !== vehicle) { c.nid = 0; removeCar(c); }
+    } else if (e.type === "tgone") {
+        const c = trafficById.get(e.tid);
+        if (c) { trafficById.delete(e.tid); if (c !== vehicle) removeCar(c); }
+    } else if (e.type === "lshot" && e.f) {
+        const f = v3(e.f[0], e.f[1], e.f[2]);
+        npcMuzzle(f);
+        addTracer(f, v3(e.t[0], e.t[1], e.t[2]), 0xffb07a, 320);
+        gunSound(e.h ? "rifle" : "cop", f, 0.9);
+    } else if (e.type === "pvp") { onPvpHit(e);
+    } else if (e.type === "pvpKill") {
+        if (e.by === myId) { hitMarker(true); toast("💀 Derribaste a " + (e.fromName || "un jugador"), 3); }
+        else toast("💀 " + (e.fromName || "Alguien") + " cayó", 2.5);
     } else if (e.type === "vault" && bankVault && !bankVault.open) {
         bankVault.open = true;
         bankVault.doorCol.on = false;
@@ -11890,10 +12656,517 @@ function handleNetEvent(e) {
     } else if (e.type === "reparto") {
         onTeamShare(e);
     } else if (e.type === "boom" && e.p) {
+        // la explosión de otro jugador: se ve, se oye y lastima igual que una tuya
         const d = Math.hypot(e.p[0] - pp.x, e.p[2] - pp.z);
-        noiseBurst(0.9, 0.8 * Math.max(0, 1 - d / 200), 500);
-        if (d < 200) smokePuff(v3(e.p[0], e.p[1] + 1, e.p[2]), 0x3a3530, 3, 2.5, 2);
+        if (d < 600) explode(v3(e.p[0], e.p[1], e.p[2]), e.R || 9, !!e.big, true, e.from);
     }
+}
+
+// =====================================================================
+// MUNDO COMPARTIDO: que todos los de la sala vean lo mismo y al mismo tiempo
+// - Cada jugador "es dueño" de lo que aparece cerca de él (peatones, policías,
+//   autos, helicóptero) y manda 10 veces por segundo dónde están y qué hacen.
+//   Los demás los ven como copias que solo se mueven ("títeres").
+// - Si le disparas o atropellas a algo que no es tuyo, se le avisa a su dueño.
+// - El anfitrión de la sala mueve el tráfico para todos.
+// - Puertas, tiendas, vitrinas, cajas fuertes, casas y la bóveda se guardan en
+//   el servidor: quien entra tarde ve el mundo como está.
+// =====================================================================
+let hostId = "", clockOff = 0, worldBuilding = false, worldNpcSeq = 0, worldCarSeq = 0, netSeq = 0, makingPuppet = false;
+const isHost = () => !netOn || hostId === myId;
+const netNow = () => Date.now() + clockOff;
+const puppets = new Map();       // "dueño:id" -> npc o auto de otro jugador
+const heliPuppets = new Map();   // dueño -> helicóptero de otro jugador
+const netGone = [], netGoneCars = [];
+const syncObjs = new Map();      // estado del mundo: clave -> { get, set, last, pos }
+let snapT = 0, syncPollT = 0;
+
+function netTo(to, type, data) {
+    if (netOn && socket && to) socket.emit("event", Object.assign({ type, to }, data || {}));
+}
+function netWS(k, v) { if (netOn && socket) socket.emit("ws", { k, v }); }
+
+// ---------- estado del mundo ----------
+function regSync(key, pos, get, set) { syncObjs.set(key, { get, set, pos, last: undefined }); }
+function syncBaseline() { for (const o of syncObjs.values()) o.last = JSON.stringify(o.get()); }
+function applyWS(k, v) {
+    const o = syncObjs.get(k);
+    if (!o || v === null || v === undefined) return;
+    try { o.set(v); } catch (e) { /* ignorar */ }
+    o.last = JSON.stringify(o.get());
+}
+function pollSync(dt) {
+    syncPollT -= dt;
+    if (syncPollT > 0) return;
+    syncPollT = 0.25;
+    const pp = player.position;
+    for (const [k, o] of syncObjs) {
+        if (o.pos && (Math.abs(o.pos.x - pp.x) > 140 || Math.abs(o.pos.z - pp.z) > 140) && o.last !== undefined) continue;
+        const s = JSON.stringify(o.get());
+        if (o.last === undefined) { o.last = s; continue; }
+        if (s !== o.last) { o.last = s; netWS(k, JSON.parse(s)); }
+    }
+}
+const serverTime = (localT) => localT ? Math.round(netNow() + (localT - elapsed) * 1000) : 0;
+const localTime = (srvT) => srvT ? elapsed + (srvT - netNow()) / 1000 : 0;
+
+function registerSyncObjects() {
+    stealthDoors.forEach((d, i) => {
+        const p = new THREE.Vector3();
+        d.piv.getWorldPosition(p);
+        regSync("d" + i, p, () => d.open ? 1 : 0, (v) => {
+            if (!!v === d.open) return;
+            d.set(!!v);
+            if (Math.hypot(p.x - player.position.x, p.z - player.position.z) < 25) doorSound(d.open);
+        });
+    });
+    shops.forEach((s, i) => {
+        if (!s.cfg) return;
+        regSync("s" + i, v3(s.x, 0, s.z), () => [
+            Math.round(s.left), Math.round(s.counterCash || 0), s.alarmed ? 1 : 0, s.alarmPanel && s.alarmPanel.off ? 1 : 0,
+            s.cams && s.cams.erased ? 1 : 0, s.safe ? (s.safe.taken ? 2 : s.safe.open ? 1 : 0) : 0,
+            s.safe ? Math.round(s.safe.take * 10) : 0, s.resetAt ? Math.round(serverTime(s.resetAt) / 1000) : 0
+        ], (v) => {
+            const wasAlarm = s.alarmed;
+            if (v[7] === 0 && s.resetAt && !v[2]) {
+                // otro jugador ya vio que la tienda volvió a abrir
+                s.resetAt = 0; s.alarmed = false; s.called = false; s.teamBonus = false;
+                resetStealth(s);
+            }
+            s.left = v[0];
+            s.counterCash = v[1];
+            showCounterCash(s);
+            s.alarmed = !!v[2];
+            if (v[7]) s.resetAt = localTime(v[7] * 1000);
+            if (s.alarmPanel && !!v[3] !== s.alarmPanel.off) {
+                s.alarmPanel.off = !!v[3];
+                s.alarmPanel.led.material = basic(s.alarmPanel.off ? 0x20e060 : 0xff2020);
+            }
+            if (s.cams && !!v[4] !== s.cams.erased) {
+                s.cams.erased = !!v[4];
+                s.cams.scr.material.map = s.cams.erased ? s.cams.erasedTex : s.cams.scrTex;
+                s.cams.scr.material.needsUpdate = true;
+            }
+            if (s.safe) {
+                const S = s.safe;
+                S.open = v[5] >= 1;
+                S.taken = v[5] === 2;
+                S.take = v[6] / 10;
+                S.known = S.known || S.open;
+                const left = S.taken ? 0 : Math.ceil((1 - S.take) * S.stacks.length);
+                S.stacks.forEach((m, j) => { m.visible = j < left; });
+            }
+            if (!wasAlarm && s.alarmed) {
+                const d = Math.hypot(s.x - player.position.x, s.z - player.position.z);
+                if (d < 60) alarmSound();
+            }
+        });
+    });
+    glassCases.forEach((gc, i) => {
+        regSync("g" + i, gc.pos, () => gc.looted ? 2 : gc.broken ? 1 : 0, (v) => {
+            if (v >= 1 && !gc.broken) breakGlass(gc, true);
+            if (v === 2 && !gc.looted) { gc.looted = true; gc.gems.forEach((m) => { m.visible = false; }); }
+            if (v === 0 && gc.broken) {
+                gc.broken = gc.looted = false; gc.progress = 0; gc.glass.visible = true;
+                gc.gems.forEach((m) => { m.visible = true; }); gc.col.shootY = 1.4;
+            }
+        });
+    });
+    if (bankVault) {
+        regSync("v", v3(-40, 0, -40), () => bankVault.open ? 1 : 0, (v) => {
+            if (v && !bankVault.open) { bankVault.open = true; bankVault.doorCol.on = false; }
+        });
+        (bankVault.piles || []).forEach((pile, i) => {
+            regSync("vp" + i, v3(-40, 0, -40), () => pile.taken ? 1 : 0, (v) => {
+                if (v && !pile.taken) { pile.taken = true; pile.meshes.forEach((m) => { m.visible = false; }); }
+            });
+        });
+    }
+    houseLoot.forEach((H, i) => {
+        regSync("h" + i, H.pos || null, () => [H.locked ? 1 : 0, H.loot.map((it) => it.taken ? 1 : 0).join("")], (v) => {
+            H.locked = !!v[0];
+            const bits = String(v[1] || "");
+            H.loot.forEach((it, j) => {
+                const t = bits[j] === "1";
+                if (t && !it.taken) { it.taken = true; it.p = 1; if (it.hideMeshes) it.hideMeshes(); }
+                else if (!t && it.taken && it.reset) it.reset();
+            });
+        });
+    });
+    // personas fijas del mundo (cajeros, guardias, pandilleros, vendedores…): si muere en un juego, muere en todos
+    for (const n of npcs) {
+        if (n.wid === undefined) continue;
+        regSync("n" + n.wid, n.group.position, () => n.alive ? 1 : [0, n.lastHow || "collapse"], (v) => {
+            if (v === 1 || !n.alive) return;
+            killNpc(n, false, { type: v[1] || "collapse", net: true });
+        });
+    }
+    // autos estacionados: si alguien se lo lleva o lo vuela, desaparece/queda quemado para todos
+    for (const c of cars) {
+        if (c.wid === undefined || c.tid !== undefined) continue;
+        regSync("c" + c.wid, v3(c.x, 0, c.z), () => c.taken ? 0 : c.wreck ? 2 : 1, (v) => {
+            if (v === 0 && !c.taken && c !== vehicle) { c.taken = true; removeCar(c); }
+            else if (v === 2 && !c.wreck && c !== vehicle) carWreckVisual(c);
+        });
+    }
+}
+
+// Auto quemado sin explosión (la explosión ya la mandó quien la causó)
+function carWreckVisual(c) {
+    if (c.wreck) return;
+    c.wreck = true; c.burnT = 0; c.speed = 0; c.mode = "wreck";
+    if (!burntMat) burntMat = new THREE.MeshStandardMaterial({ color: 0x1d1b1a, roughness: 0.95, metalness: 0.2 });
+    c.mesh.traverse((m) => { if (m.isMesh && m.material !== burntMat) m.material = burntMat; });
+    c.siren = null;
+    for (const list of [traffic, policeCars]) { const i = list.indexOf(c); if (i >= 0) list.splice(i, 1); }
+    setCarMoving(c, false);
+    c.wreckT = 0;
+}
+
+// ---------- títeres: lo que mueve otro jugador ----------
+const q9 = (v) => Math.max(0, Math.min(9, Math.round(v * 9)));
+const DEATH_CODES = Object.keys(DEATHS);
+
+function ownedNpc(id) { for (const n of npcs) if (n.nid === id && !n.puppet) return n; return null; }
+function ownedCar(id) { for (const c of cars) if (c.nid === id && !c.puppet) return c; return null; }
+
+function remoteNear(x, z, R) {
+    for (const r of remotes.values()) if (Math.abs(r.x - x) < R && Math.abs(r.z - z) < R) return true;
+    return false;
+}
+
+function netSendSnap(dt) {
+    snapT -= dt;
+    if (snapT > 0 || !remotes.size) return;
+    snapT = 0.1;
+    const d = { n: [], ns: [], c: [], cs: [] };
+    for (const n of npcs) {
+        if (n.puppet || n.wid !== undefined || n.removed || !n.nid) continue;
+        const p = n.group.position;
+        if (!remoteNear(p.x, p.z, 260)) continue;
+        const fl = (n.run || n.fleeT > 0 ? 1 : 0) | (n.phone && n.phone.visible ? 2 : 0) | (n.gun && n.gun.visible ? 4 : 0) | (n.reloadT > 0 ? 8 : 0) | (n.group.visible ? 16 : 0);
+        d.n.push([n.nid, Math.round(p.x * 10), Math.round(p.z * 10), Math.round(p.y * 100), Math.round(n.group.rotation.y * 100),
+            q9(n.moveAmt), q9(n.armUp), q9(n.armFwd), q9(n.crouch), q9(n.callAmt), fl,
+            n.alive ? 0 : 1 + Math.max(0, DEATH_CODES.indexOf(n.lastHow || "collapse")), n.rag ? 1 : 0]);
+        if (!n.netSent || elapsed - n.netSent > 3) {
+            n.netSent = elapsed;
+            d.ns.push([n.nid, n.kind, n.outfit || null, n.shield ? 1 : 0]);
+        }
+    }
+    for (const c of cars) {
+        if (c.puppet || c === vehicle || c.tid !== undefined || (c.wid !== undefined && !c.taken) || !c.nid) continue;
+        if (!remoteNear(c.x, c.z, 300)) continue;
+        d.c.push([c.nid, Math.round(c.x * 10), Math.round(c.z * 10), Math.round(c.heading * 100), Math.round((c.speed || 0) * 10),
+            (c.siren ? 1 : 0) | (c.wreck ? 2 : 0) | (c.burnT > 0 ? 4 : 0)]);
+        if (!c.netSent || elapsed - c.netSent > 3) {
+            c.netSent = elapsed;
+            d.cs.push([c.nid, c.kind, c.color, c.model || null]);
+        }
+    }
+    if (heli && remoteNear(heli.x, heli.z, 400)) {
+        d.h = [Math.round(heli.x * 10), Math.round(heli.y * 10), Math.round(heli.z * 10), Math.round((heli.ry || 0) * 100),
+            Math.round(heli.g.rotation.x * 100), Math.round(heli.g.rotation.z * 100), Math.round((heli.sx || heli.x) * 10), Math.round((heli.sz || heli.z) * 10),
+            (heli.sees ? 1 : 0) | (heli.falling ? 2 : 0)];
+    }
+    if (isHost()) {
+        d.t = [];
+        for (const c of traffic) if (c.tid !== undefined) d.t.push([c.tid, Math.round((c.axis === "x" ? c.x : c.z) * 10), Math.round(c.speed * 10)]);
+    }
+    if (netGone.length) d.g = netGone.splice(0);
+    if (netGoneCars.length) d.gc = netGoneCars.splice(0);
+    socket.volatile.emit("snap", d);
+}
+
+function netSnap(d) {
+    const from = d.from;
+    if (!from) return;
+    if (d.ns) for (const s of d.ns) {
+        const key = from + ":" + s[0];
+        if (puppets.has(key)) continue;
+        const st = (d.n || []).find((r) => r[0] === s[0]);
+        if (!st) continue;
+        makingPuppet = true;
+        let n = null;
+        try { n = createNpc({ kind: s[1], x: st[1] / 10, z: st[2] / 10, yaw: st[4] / 100, outfit: s[2] || undefined }); }
+        finally { makingPuppet = false; }
+        n.puppet = key; n.owner = from; n.nid = s[0]; n.netT = elapsed;
+        n.hp = 9999;
+        if (s[3] && !n.shield) {
+            n.shield = new THREE.Mesh(npcGeos().shield, vcMat);
+            n.shield.position.set(-0.05, 1.25, -0.42);
+            n.group.add(n.shield);
+        }
+        puppets.set(key, n);
+    }
+    if (d.n) for (const r of d.n) {
+        const n = puppets.get(from + ":" + r[0]);
+        if (!n || n.removed) continue;
+        n.net = r; n.netT = elapsed;
+    }
+    if (d.cs) for (const s of d.cs) {
+        const key = from + ":" + s[0];
+        if (puppets.has(key)) continue;
+        const st = (d.c || []).find((r) => r[0] === s[0]);
+        if (!st) continue;
+        makingPuppet = true;
+        let c = null;
+        try { c = makeCar(st[1] / 10, st[2] / 10, st[3] / 100, s[2], s[1], s[3] || undefined); }
+        finally { makingPuppet = false; }
+        c.puppet = key; c.owner = from; c.nid = s[0]; c.netT = elapsed; c.mode = "puppet";
+        c.tx = c.x; c.tz = c.z; c.th = c.heading; c.tv = 0;
+        if (s[1] === "police" || s[1] === "swat" || s[1] === "fbi") setCarMoving(c, true);
+        puppets.set(key, c);
+    }
+    if (d.c) for (const r of d.c) {
+        const c = puppets.get(from + ":" + r[0]);
+        if (!c) continue;
+        c.tx = r[1] / 10; c.tz = r[2] / 10; c.th = r[3] / 100; c.tv = r[4] / 10; c.netFl = r[5]; c.netT = elapsed;
+        if ((r[5] & 2) && !c.wreck) carWreckVisual(c);
+    }
+    if (d.g) for (const id of d.g) { const n = puppets.get(from + ":" + id); if (n) { puppets.delete(from + ":" + id); if (n.alive) removeNpc(n); else n.netGoneAt = elapsed; } }
+    if (d.gc) for (const id of d.gc) { const c = puppets.get(from + ":" + id); if (c) { puppets.delete(from + ":" + id); if (c !== vehicle) removeCar(c); } }
+    if (d.h) netHeliPuppet(from, d.h);
+    else if (heliPuppets.has(from)) { const hp = heliPuppets.get(from); if (elapsed - hp.netT > 2) removeHeliPuppet(from); }
+    if (d.t && from === hostId && !isHost()) netTrafficSnap(d.t);
+}
+
+// peatón o policía de otro jugador: se desliza hacia donde dice su dueño
+function updateNpcPuppet(n, dt, dist) {
+    const r = n.net, g = n.group, p = g.position;
+    if (elapsed - n.netT > 3) { puppets.delete(n.puppet); removeNpc(n); return; }
+    if (!r) { g.visible = false; return; }
+    const tx = r[1] / 10, tz = r[2] / 10, ty = r[3] / 100;
+    if (!n.netInit || Math.hypot(tx - p.x, tz - p.z) > 12) { p.set(tx, ty, tz); g.rotation.y = r[4] / 100; n.netInit = true; }
+    const k = Math.min(1, dt * 9);
+    const ox = p.x, oz = p.z;
+    p.x += (tx - p.x) * k; p.z += (tz - p.z) * k; p.y += (ty - p.y) * k;
+    g.rotation.y += wrapAngle(r[4] / 100 - g.rotation.y) * k;
+    g.visible = !!(r[10] & 16) && dist < 170;
+    const sp = Math.hypot(p.x - ox, p.z - oz) / Math.max(dt, 0.001);
+    if (r[11]) {
+        // su dueño dice que murió: misma animación de muerte
+        const how = DEATH_CODES[r[11] - 1] || "collapse";
+        killNpc(n, false, { type: r[12] ? "collapse" : how, net: true });
+        if (r[12]) startRagdoll(n, rnd(-2, 2), 2, rnd(-2, 2), 0.8);
+        return;
+    }
+    n.moveAmt = r[5] / 9; n.armUp = r[6] / 9; n.armFwd = r[7] / 9; n.crouch = r[8] / 9; n.callAmt = r[9] / 9;
+    const run = !!(r[10] & 1);
+    if (n.phone) n.phone.visible = !!(r[10] & 2);
+    if (n.gun) n.gun.visible = !!(r[10] & 4);
+    n.phase += dt * (n.moveAmt > 0.3 ? (run || sp > 4.5 ? 11 : 6.5) : 0);
+    if (dist < 90) {
+        poseHuman(n.h, {
+            phase: n.phase, move: n.moveAmt, run, up: n.armUp, aim: n.armFwd, twoHand: n.kind !== "guard" && !n.shield,
+            call: n.callAmt, crouch: n.crouch, look: 0, t: elapsed, reload: !!(r[10] & 8), give: -1
+        });
+        if (n.hitR || n.hitPush) npcHitPose(n, dt);
+    }
+}
+
+// auto de otro jugador: se mueve suave y predice un poco con su velocidad
+function updateCarPuppets(dt) {
+    for (const c of cars) {
+        if (!c.puppet || c === vehicle) continue;
+        if (elapsed - c.netT > 3) { puppets.delete(c.puppet); removeCar(c); continue; }
+        if (c.wreck) continue;
+        const fx = -Math.sin(c.th), fz = -Math.cos(c.th);
+        c.tx += fx * c.tv * dt; c.tz += fz * c.tv * dt;
+        const k = Math.min(1, dt * 8);
+        if (Math.hypot(c.tx - c.x, c.tz - c.z) > 15) { c.x = c.tx; c.z = c.tz; c.heading = c.th; }
+        c.x += (c.tx - c.x) * k; c.z += (c.tz - c.z) * k;
+        c.heading += wrapAngle(c.th - c.heading) * k;
+        c.speed = c.tv;
+        placeCar(c);
+        if (c.siren && (c.netFl & 1)) {
+            const on = Math.floor(elapsed * 6) % 2 === 0;
+            c.siren[0].color.setHex(on ? 0xff2020 : 0x440000);
+            c.siren[1].color.setHex(on ? 0x002244 : 0x2080ff);
+        }
+    }
+}
+
+// helicóptero de la policía de otro jugador
+function netHeliPuppet(from, h) {
+    let hp = heliPuppets.get(from);
+    if (!hp) {
+        const keep = heli, cd = heliCooldown;
+        heli = null;
+        spawnHeli(true);
+        hp = heli;
+        heli = keep; heliCooldown = cd;
+        heliExtras(hp);
+        heliPuppets.set(from, hp);
+    }
+    hp.netT = elapsed;
+    hp.tx = h[0] / 10; hp.ty = h[1] / 10; hp.tz = h[2] / 10; hp.try = h[3] / 100; hp.trx = h[4] / 100; hp.trz = h[5] / 100;
+    hp.tsx = h[6] / 10; hp.tsz = h[7] / 10; hp.sees = !!(h[8] & 1); hp.falling = !!(h[8] & 2);
+}
+function removeHeliPuppet(from) {
+    const hp = heliPuppets.get(from);
+    if (!hp) return;
+    scene.remove(hp.g);
+    if (hp.spot) scene.remove(hp.spot);
+    heliPuppets.delete(from);
+}
+function updateHeliPuppets(dt) {
+    for (const [from, h] of heliPuppets) {
+        if (elapsed - h.netT > 2.5 || !remotes.has(from)) { removeHeliPuppet(from); continue; }
+        const k = Math.min(1, dt * 6);
+        h.x += (h.tx - h.x) * k; h.y += (h.ty - h.y) * k; h.z += (h.tz - h.z) * k;
+        h.ry += wrapAngle(h.try - h.ry) * k;
+        h.g.position.set(h.x, h.y, h.z);
+        h.g.rotation.set(h.trx, h.ry, h.trz);
+        h.rotor.rotation.y += dt * 28;
+        h.tail.rotation.x += dt * 40;
+        h.sx += (h.tsx - h.sx) * k; h.sz += (h.tsz - h.sz) * k;
+        const sy = floorHeight(h.sx, h.sz, 3);
+        h.cone.lookAt(h.sx, sy, h.sz);
+        h.cone.rotateX(-Math.PI / 2);
+        const len = Math.hypot(h.sx - h.x, sy - h.y, h.sz - h.z);
+        h.cone.scale.set(1.2, len / 40, 1.2);
+        const night = DAY.night || 0;
+        h.cone.material.opacity = (h.sees ? 0.14 : 0.08) * (0.4 + 0.6 * night);
+        h.spot.position.set(h.sx, sy + 0.06, h.sz);
+        h.spot.material.opacity = 0.85 * (0.25 + 0.75 * night);
+        h.blink.visible = (elapsed % 1) < 0.15;
+        h.soundT = (h.soundT || 0) - dt;
+        if (h.soundT <= 0) {
+            h.soundT = 0.085;
+            const d3 = Math.hypot(h.x - camera.position.x, h.y - camera.position.y, h.z - camera.position.z);
+            const v = 0.2 * Math.max(0, 1 - d3 / 260);
+            if (v > 0.003) noiseBurst(0.07, v, 260);
+        }
+    }
+}
+
+// tráfico que mueve el anfitrión
+function netTrafficSnap(list) {
+    const seen = new Set();
+    for (const [tid, s, sp] of list) {
+        seen.add(tid);
+        const c = trafficById.get(tid);
+        if (!c || !traffic.includes(c)) continue;
+        c.netS = s / 10; c.netV = sp / 10; c.netT = elapsed;
+    }
+    // los que ya no están (alguien se los llevó o se quemaron)
+    for (const c of traffic.slice()) if (c.tid !== undefined && !seen.has(c.tid) && c !== vehicle) { removeCar(c); }
+}
+function updateTrafficClient(dt) {
+    updateTrafficLights(dt);
+    for (const c of traffic) {
+        if (c.netS === undefined) { placeCar(c); continue; }
+        c.netS += (c.axis === "x" ? 1 : 1) * c.dir * c.netV * dt;
+        const cur = c.axis === "x" ? c.x : c.z;
+        let diff = c.netS - cur;
+        if (Math.abs(diff) > 30) { if (c.axis === "x") c.x = c.netS; else c.z = c.netS; diff = 0; }
+        const nv = cur + diff * Math.min(1, dt * 5);
+        if (c.axis === "x") c.x = nv; else c.z = nv;
+        c.speed = c.netV;
+        placeCar(c);
+    }
+}
+const trafficById = new Map();
+
+// ---------- golpes a cosas de otros jugadores ----------
+// tú le pegas a algo que no es tuyo: se le avisa a su dueño
+function hitPuppet(n, info) {
+    netTo(n.owner, "npcHit", Object.assign({ id: n.nid }, info));
+    n.netHitAt = elapsed;
+}
+// el dueño recibe el golpe y lo aplica como si fuera suyo
+function onNpcHit(e) {
+    const n = ownedNpc(e.id);
+    if (!n || !n.alive) return;
+    const dir = v3(e.d[0], e.d[1], e.d[2]);
+    const pt = v3(e.p[0], e.p[1], e.p[2]);
+    applyNpcHit(n, { dmg: e.dmg, part: e.part, zone: e.zone, dir, point: pt, blast: e.blast, bp: e.bp, bu: e.bu, react: e.react, weapon: e.w }, e.from);
+}
+function onNpcRun(e) {
+    const n = ownedNpc(e.id);
+    if (!n || !n.alive) return;
+    killNpc(n, false);
+    startRagdoll(n, e.v[0], e.v[1], e.v[2], e.v[3]);
+    netTo(e.from, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z });
+}
+function onNpcPunch(e) {
+    const n = ownedNpc(e.id);
+    if (!n || !n.alive) return;
+    n.hp -= 34;
+    if (n.hp <= 0) {
+        killNpc(n, false);
+        startRagdoll(n, e.fx * 4.5, 2.2, e.fz * 4.5, 0.6);
+        netTo(e.from, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z });
+        return;
+    }
+    n.stagger = 0.45;
+    npcHitReact(n, "torso", { x: e.fx, y: 0, z: e.fz }, 0.9);
+    if (n.kind === "civilian") { n.fleeT = 8; n.handsT = 0; }
+}
+// tu peatón/policía murió por culpa de otro: a él le toca la policía
+function onNpcDied(e) {
+    hitMarker(true);
+    crimeFor(e.kind, v3(e.x, 0, e.z), null);
+}
+
+// los disparos de otros jugadores asustan a la gente que tú mueves
+function gunfireAt(pos, quiet) {
+    for (const n of npcs) {
+        if (!n.alive || n.puppet) continue;
+        const d = Math.hypot(n.group.position.x - pos.x, n.group.position.z - pos.z);
+        if (quiet && d > quiet) continue;
+        if (n.kind === "civilian" && d < 45) panicNpc(n, 8);
+        else if (n.kind === "guard" && d < 30) n.alerted = true;
+        else if (n.kind === "thug" && d < (quiet ? 7 : 40)) { n.alerted = true; n.calm = false; }
+    }
+}
+
+// balazos entre jugadores
+function hitRemotePlayer(o, d, maxT) {
+    let best = null, bt = maxT, head = false;
+    for (const r of remotes.values()) {
+        if (!r.h.root.visible || (r.s && r.s.dead)) continue;
+        const th = raySphere(o, d, r.x, r.y + 1.85, r.z, 0.2);
+        const tb = raySphere(o, d, r.x, r.y + 1.2, r.z, 0.42);
+        const t = th !== null ? th : tb;
+        if (t !== null && t < bt) { bt = t; best = r; head = th !== null; }
+    }
+    return best ? { r: best, t: bt, head } : null;
+}
+function onPvpHit(e) {
+    if (dead) return;
+    damagePlayer(e.dmg, v3(e.p[0], e.p[1], e.p[2]));
+    hitT = 0.3; hitColor = "#ff3030";
+    if (dead) netEmit("pvpKill", { by: e.from });
+}
+
+// al unirse: hora del servidor, mundo guardado y quién es el anfitrión
+function netJoined(res) {
+    hostId = res.host || myId;
+    if (res.now) clockOff = res.now - Date.now();
+    syncBaseline();
+    if (res.world) for (const k in res.world) applyWS(k, res.world[k]);
+    // los peatones que ya tenías se vuelven compartidos
+    for (const n of npcs) if (n.wid === undefined && !n.nid) n.nid = ++netSeq;
+    for (const c of cars) if (c.wid === undefined && c.tid === undefined && !c.nid) c.nid = ++netSeq;
+    // ajustar el reloj con varias medidas de ida y vuelta (se queda con la más rápida)
+    let bestRtt = 1e9;
+    for (let i = 0; i < 5; i++) setTimeout(() => {
+        if (!socket) return;
+        const t0 = Date.now();
+        socket.emit("ping2", t0, (srv) => {
+            const rtt = Date.now() - t0;
+            if (rtt < bestRtt) { bestRtt = rtt; clockOff = srv + rtt / 2 - Date.now(); }
+        });
+    }, 800 + i * 1500);
+}
+
+function netWorldUpdate(dt) {
+    if (!netOn || !socket) return;
+    pollSync(dt);
+    netSendSnap(dt);
+    updateCarPuppets(dt);
+    updateHeliPuppets(dt);
 }
 
 // =====================================================================
@@ -11933,6 +13206,7 @@ function carMaxHp(c) { return CAR_HP[c.kind] || 260; }
 
 function damageCar(c, amount) {
     if (!c || c.wreck || c.col.truck) return;
+    if (c.puppet) { netTo(c.owner, "carHit", { id: c.nid, a: Math.round(amount) }); return; }
     if (c.hp === undefined) c.hp = carMaxHp(c);
     c.hp -= amount * (1 - Math.min(0.8, (c.armor || 0)));
     damagedCars.add(c);
@@ -12089,7 +13363,7 @@ function joinRide(r) {
     const k = r.s.veh.k, info = carInfo(model);
     ride = { id: r.id, seat, name: r.name, model, car: { x: r.x, z: r.z, heading: r.car.rotation.y, speed: 0, kind: k, model, hw: info.hw || CAR_KINDS[k].hw, hl: info.hl || CAR_KINDS[k].hl, armor: 0 } };
     equipped = null;
-    reloading = null;
+    reloading = null; reloadInfo = null;
     lookYaw = wrapAngle(yaw - ride.car.heading);
     toast("🚗 Vas de pasajero con " + r.name + " · Saca tu arma (1, 2, 3 o 5) para disparar · F para bajarte", 4.5);
 }
@@ -12138,16 +13412,17 @@ function seatRemote(r, carX, carZ, heading, seat, model) {
 // =====================================================================
 // INTERFAZ (HUD), RADAR Y MAPA
 // =====================================================================
-function makeBar(parent, label, color) {
-    const wrap = el("div", "margin-top:6px;", parent);
-    const lab = el("div", "font-size:12px;font-weight:bold;text-shadow:0 1px 2px #000;", wrap, label);
-    const back = el("div", "height:12px;background:rgba(0,0,0,.55);border-radius:6px;overflow:hidden;border:1px solid rgba(255,255,255,.3);", wrap);
-    const fill = el("div", "height:100%;width:100%;background:" + color + ";", back);
-    return { lab, fill };
+// Barra de salud o armadura (flex = cuánto ancho ocupa)
+function makeBar(parent, color, flex) {
+    const back = el("div", "flex:" + flex + ";height:9px;background:rgba(23,10,38,.7);border-radius:5px;overflow:hidden;box-shadow:0 0 0 1px rgba(255,241,222,.22);position:relative;", parent);
+    const ghost = el("div", "position:absolute;inset:0 auto 0 0;width:100%;background:rgba(255,92,138,.85);transition:width .6s ease .25s;", back);
+    const fill = el("div", "position:absolute;inset:0 auto 0 0;width:100%;background:" + color + ";", back);
+    return { fill, ghost, back };
 }
 
 function createHud() {
-    const root = el("div", "position:fixed;inset:0;pointer-events:none;z-index:1000;font-family:Arial,Helvetica,sans-serif;color:#fff;user-select:none;", document.body);
+    const root = el("div", "position:fixed;inset:0;pointer-events:none;z-index:1000;font-family:'DM Sans',Arial,sans-serif;color:#fff1de;user-select:none;", document.body);
+    root.className = "hud";
     hud.root = root;
     hud.flash = el("div", "position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(255,0,0,0) 45%,rgba(200,0,0,.85) 100%);opacity:0;", root);
     hud.cross = el("div", "position:absolute;left:50%;top:50%;width:0;height:0;", root);
@@ -12157,15 +13432,29 @@ function createHud() {
         hud.crossBars.push(el("div", "position:absolute;background:#fff;box-shadow:0 0 0 1px rgba(0,0,0,.6);" + (v ? "width:2px;height:8px;" : "width:8px;height:2px;"), hud.cross));
     }
     hud.crossDot = el("div", "position:absolute;left:-1.5px;top:-1.5px;width:3px;height:3px;border-radius:50%;background:#fff;", hud.cross);
+    // marca de impacto (X) y de muerte (X roja más grande)
+    hud.hitm = el("div", "position:absolute;left:50%;top:50%;width:0;height:0;opacity:0;", root);
+    for (let i = 0; i < 4; i++) {
+        const a = 45 + i * 90;
+        el("div", "position:absolute;left:-1px;top:-14px;width:2.5px;height:8px;background:currentColor;box-shadow:0 0 0 1px rgba(0,0,0,.45);transform-origin:1px 14px;transform:rotate(" + a + "deg);", hud.hitm);
+    }
+    // de dónde te están disparando
+    hud.dmg = [];
+    for (let i = 0; i < 4; i++) {
+        hud.dmg.push({ el: el("div", "position:absolute;left:50%;top:50%;width:240px;height:240px;margin:-120px 0 0 -120px;border-radius:50%;border:7px solid transparent;border-top-color:rgba(255,46,46,.85);filter:blur(1.5px);opacity:0;", root), t: 0, pos: null });
+    }
+    const tr = el("div", "position:absolute;right:22px;top:16px;text-align:right;text-shadow:0 2px 6px rgba(0,0,0,.55);", root);
+    tr.className = "hud-tr";
+    hud.money = el("div", "font-family:Anton,Impact,sans-serif;font-size:36px;line-height:1;letter-spacing:.01em;color:#fff1de;", tr);
+    hud.bank = el("div", "font-size:14px;font-weight:600;opacity:.85;margin-top:3px;", tr);
+    hud.clock = el("div", "font-size:14px;font-weight:600;opacity:.85;margin-top:1px;", tr);
+    hud.stars = el("div", "display:flex;justify-content:flex-end;gap:3px;margin-top:6px;height:30px;", tr);
+    hud.starEls = [];
+    for (let i = 0; i < 5; i++) hud.starEls.push(el("span", "font-size:28px;line-height:30px;transition:color .2s,text-shadow .2s;", hud.stars, "★"));
+    hud.alarm = el("div", "font-size:15px;font-weight:700;color:#ffb547;margin-top:2px;", tr);
 
-    const tr = el("div", "position:absolute;right:18px;top:14px;text-align:right;text-shadow:0 2px 4px #000;", root);
-    hud.money = el("div", "font-weight:bold;font-size:22px;", tr);
-    hud.clock = el("div", "font-weight:bold;font-size:15px;opacity:.92;margin-top:1px;", tr);
-    hud.stars = el("div", "font-size:30px;letter-spacing:2px;margin-top:2px;", tr);
-    hud.alarm = el("div", "font-size:16px;font-weight:bold;color:#ffd23f;margin-top:2px;", tr);
-
-    hud.empire = el("div", "font-size:14px;font-weight:bold;color:#ffd23f;margin-top:2px;", tr);
-    hud.room = el("div", "font-size:14px;color:#8ecbff;margin-top:2px;", tr);
+    hud.empire = el("div", "font-size:13px;font-weight:600;color:#ffb547;margin-top:4px;opacity:.9;", tr);
+    hud.room = el("div", "font-size:13px;font-weight:600;color:#35e0d0;margin-top:2px;", tr);
     hud.obj = el("div", "position:absolute;left:14px;top:64px;max-width:min(460px,60vw);background:rgba(0,0,0,.6);border-left:4px solid #ffd23f;padding:8px 12px;border-radius:6px;font-size:16px;font-weight:bold;display:none;text-shadow:0 1px 2px #000;", root);
     hud.scope = el("div", "position:absolute;inset:0;display:none;background:radial-gradient(circle at center,rgba(0,0,0,0) 0,rgba(0,0,0,0) 32vh,rgba(0,0,0,1) 33vh);", root);
     el("div", "position:absolute;left:50%;top:0;bottom:0;width:2px;margin-left:-1px;background:rgba(0,0,0,.85);", hud.scope);
@@ -12183,18 +13472,24 @@ function createHud() {
         "WASD mover · Shift correr · Espacio saltar · Clic disparar (sin arma: golpear) · Clic der. apuntar · 1-6 armas · Q guardar · R recargar\nH curar · E usar · F auto · V cámara del auto · M mapa · P teléfono · Tab banda · G gráficos · Y silenciador");
 
     // radar
-    hud.radar = el("canvas", "position:absolute;left:18px;bottom:62px;width:200px;height:200px;border-radius:50%;box-shadow:0 0 0 3px rgba(0,0,0,.7),0 4px 12px rgba(0,0,0,.5);", root);
+    hud.radar = el("canvas", "position:absolute;left:22px;bottom:52px;width:200px;height:200px;border-radius:50%;box-shadow:0 0 0 3px rgba(23,10,38,.85),0 0 0 4px rgba(255,241,222,.25),0 8px 22px rgba(0,0,0,.45);", root);
     hud.radar.width = 200;
     hud.radar.height = 200;
     hud.radarCtx = hud.radar.getContext("2d");
 
-    const stats = el("div", "position:absolute;left:18px;bottom:12px;width:200px;", root);
-    hud.hp = makeBar(stats, "SALUD", "#d94141");
-    hud.ar = makeBar(stats, "ARMADURA", "#4a90e2");
+    const stats = el("div", "position:absolute;left:22px;bottom:18px;width:200px;display:flex;gap:6px;", root);
+    hud.hp = makeBar(stats, "#35e0d0", 3);
+    hud.ar = makeBar(stats, "#9db4ff", 2);
 
-    const wbox = el("div", "position:absolute;right:20px;bottom:18px;text-align:right;text-shadow:0 2px 4px #000;", root);
-    hud.weapon = el("div", "font-size:26px;font-weight:bold;", wbox);
-    hud.items = el("div", "font-size:13px;margin-top:4px;opacity:.9;", wbox);
+    const wbox = el("div", "position:absolute;right:24px;bottom:20px;text-align:right;text-shadow:0 2px 6px rgba(0,0,0,.55);", root);
+    wbox.className = "hud-wbox";
+    hud.wname = el("div", "font-size:15px;font-weight:700;opacity:.9;", wbox);
+    const ammo = el("div", "font-family:Anton,Impact,sans-serif;line-height:1;margin-top:2px;", wbox);
+    hud.ammoBig = el("span", "font-size:52px;", ammo);
+    hud.ammoSmall = el("span", "font-size:24px;opacity:.6;margin-left:6px;", ammo);
+    hud.wbar = el("div", "height:4px;width:180px;margin:6px 0 0 auto;background:rgba(255,241,222,.18);border-radius:2px;overflow:hidden;", wbox);
+    hud.wbarFill = el("div", "height:100%;width:0;background:#ffb547;", hud.wbar);
+    hud.items = el("div", "display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;margin-top:9px;max-width:46vw;margin-left:auto;", wbox);
 
     // aviso de llamada a la policía
     hud.call = el("div", "position:absolute;left:50%;top:9%;transform:translateX(-50%);background:rgba(170,0,0,.85);border:2px solid #fff;padding:10px 18px;border-radius:12px;text-align:center;display:none;", root);
@@ -12203,8 +13498,8 @@ function createHud() {
     const cb = el("div", "height:10px;background:rgba(0,0,0,.5);border-radius:5px;overflow:hidden;", hud.call);
     hud.callFill = el("div", "height:100%;width:0%;background:#fff;", cb);
 
-    hud.prompt = el("div", "position:absolute;left:50%;bottom:22%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:10px 18px;border-radius:10px;font-size:18px;font-weight:bold;opacity:0;transition:opacity .15s;text-align:center;max-width:80vw;", root);
-    hud.toast = el("div", "position:absolute;left:50%;top:22%;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:10px 20px;border-radius:10px;font-size:20px;font-weight:bold;opacity:0;transition:opacity .25s;text-align:center;max-width:80vw;", root);
+    hud.prompt = el("div", "position:absolute;left:50%;bottom:22%;transform:translateX(-50%);background:rgba(23,10,38,.78);backdrop-filter:blur(6px);padding:10px 18px;border-radius:12px;font-size:17px;font-weight:600;opacity:0;transition:opacity .15s;text-align:center;max-width:80vw;box-shadow:0 0 0 1px rgba(255,241,222,.16),0 8px 24px rgba(0,0,0,.35);", root);
+    hud.toast = el("div", "position:absolute;left:50%;top:20%;transform:translateX(-50%);background:rgba(23,10,38,.8);backdrop-filter:blur(6px);padding:11px 20px 11px 18px;border-left:4px solid #35e0d0;border-radius:10px;font-size:18px;font-weight:600;opacity:0;transition:opacity .25s;text-align:center;max-width:80vw;box-shadow:0 8px 24px rgba(0,0,0,.35);", root);
 
     hud.hold = el("div", "position:absolute;left:50%;bottom:30%;transform:translateX(-50%);width:360px;display:none;text-align:center;", root);
     hud.holdLabel = el("div", "font-weight:bold;margin-bottom:4px;text-shadow:0 1px 3px #000;", hud.hold);
@@ -12213,11 +13508,12 @@ function createHud() {
 
     hud.hint = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.75);padding:16px 26px;border-radius:12px;font-size:20px;display:none;", root, "Haz clic para volver al juego");
 
-    hud.death = el("div", "position:absolute;inset:0;background:rgba(120,0,0,.6);display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;", root);
-    el("div", "font-size:56px;font-weight:bold;text-shadow:0 3px 8px #000;", hud.death, "TE DERROTARON");
-    hud.deathText = el("div", "font-size:20px;margin-top:12px;max-width:80vw;", hud.death);
+    hud.death = el("div", "position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(23,10,38,.35),rgba(80,8,30,.82));backdrop-filter:grayscale(.85) blur(2px);display:none;flex-direction:column;align-items:center;justify-content:center;text-align:center;", root);
+    el("div", "font-family:Anton,Impact,sans-serif;font-size:min(110px,16vw);line-height:1;letter-spacing:.02em;color:#ff5c8a;text-shadow:0 6px 30px rgba(0,0,0,.5);", hud.death, "Te derrotaron");
+    hud.deathText = el("div", "font-size:18px;font-weight:600;margin-top:14px;max-width:80vw;opacity:.9;", hud.death);
 
-    hud.panel = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(600px,94vw);max-height:84vh;overflow:auto;background:rgba(18,20,26,.97);border:2px solid #e5c44d;border-radius:14px;padding:18px;display:none;pointer-events:auto;", root);
+    hud.panel = el("div", "position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:min(600px,94vw);max-height:84vh;overflow:auto;background:linear-gradient(180deg,rgba(32,16,48,.97),rgba(18,10,28,.97));border-radius:18px;padding:20px 22px;display:none;pointer-events:auto;box-shadow:0 0 0 1px rgba(255,241,222,.14),0 30px 80px rgba(0,0,0,.55);", root);
+    hud.panel.className = "game-panel";
 
     // mapa grande (tecla M)
     hud.mapWrap = el("div", "position:absolute;inset:0;background:rgba(0,0,0,.82);display:none;align-items:center;justify-content:center;gap:24px;", root);
@@ -12242,19 +13538,57 @@ function toast(msg, sec) {
     toastT = sec || 2.5;
 }
 
+let hitmT = 0;
+function hitMarker(kill) {
+    if (!hud.hitm) return;
+    hitmT = kill ? 0.42 : 0.2;
+    hud.hitm.style.color = kill ? "#ff3b5c" : "#fff1de";
+    hud.hitm.style.transform = "scale(" + (kill ? 1.35 : 1) + ")";
+    if (actx) {
+        if (kill) { tone(1300, 0.06, 0.05, "square"); tone(820, 0.12, 0.05, "square", 0.05); }
+        else tone(1750, 0.035, 0.04, "square");
+    }
+}
+function damageIndicator(pos) {
+    if (!hud.dmg) return;
+    let slot = hud.dmg[0];
+    for (const d of hud.dmg) if (d.t < slot.t) slot = d;
+    slot.t = 1;
+    slot.pos = { x: pos.x, z: pos.z };
+}
+function updateHitMarks(dt) {
+    hitmT = Math.max(0, hitmT - dt);
+    hud.hitm.style.opacity = Math.min(1, hitmT * 7);
+    const cp = camera.position, fx = -Math.sin(viewYaw), fz = -Math.cos(viewYaw), rx = Math.cos(viewYaw), rz = -Math.sin(viewYaw);
+    for (const d of hud.dmg) {
+        if (d.t <= 0) continue;
+        d.t = Math.max(0, d.t - dt * 0.9);
+        const dx = d.pos.x - cp.x, dz = d.pos.z - cp.z;
+        const ang = Math.atan2(dx * rx + dz * rz, dx * fx + dz * fz);
+        d.el.style.transform = "rotate(" + ang.toFixed(3) + "rad)";
+        d.el.style.opacity = Math.min(1, d.t * 1.6).toFixed(2);
+    }
+}
+
 function updateHud(dt) {
-    setText(hud.money, "Efectivo " + fmt(cash) + "   ·   Banco " + fmt(bank));
-    hud.hp.fill.style.width = Math.max(0, health) + "%";
-    setText(hud.hp.lab, "SALUD " + Math.max(0, Math.ceil(health)));
-    hud.ar.fill.style.width = armor + "%";
-    setText(hud.ar.lab, "ARMADURA " + Math.ceil(armor));
+    setText(hud.money, fmt(cash));
+    setText(hud.bank, "Banco " + fmt(bank));
+    const hpw = Math.max(0, health) + "%", arw = Math.max(0, armor) + "%";
+    if (hud.hp.fill.style.width !== hpw) { hud.hp.fill.style.width = hpw; hud.hp.ghost.style.width = hpw; }
+    if (hud.ar.fill.style.width !== arw) { hud.ar.fill.style.width = arw; hud.ar.ghost.style.width = arw; }
+    hud.hp.fill.style.background = health < 30 && Math.floor(elapsed * 3) % 2 ? "#ff5c8a" : "#35e0d0";
+    updateHitMarks(dt);
 
     // estrellas de búsqueda
     if (wanted > 0) {
         const hidden = copsActive && elapsed - lastSeenAt > 2.5;
         const blink = hidden && Math.floor(elapsed * 3) % 2 === 0;
-        setText(hud.stars, "★".repeat(wanted) + "☆".repeat(5 - wanted));
-        hud.stars.style.color = blink ? "rgba(255,255,255,.35)" : "#ffd23f";
+        hud.stars.style.display = "flex";
+        hud.starEls.forEach((st, i) => {
+            const on = i < wanted;
+            st.style.color = !on ? "rgba(255,241,222,.22)" : blink ? "rgba(255,241,222,.45)" : "#ffb547";
+            st.style.textShadow = on && !blink ? "0 0 12px rgba(255,181,71,.75),0 2px 4px rgba(0,0,0,.6)" : "0 2px 4px rgba(0,0,0,.5)";
+        });
         if (!copsActive && dispatchAt >= 0) {
             const s = Math.max(0, Math.ceil(dispatchAt - elapsed));
             setText(hud.alarm, "🚨 La policía llegará en 0:" + String(s).padStart(2, "0"));
@@ -12264,7 +13598,7 @@ function updateHud(dt) {
             setText(hud.alarm, "¡Te persiguen!");
         }
     } else {
-        setText(hud.stars, "");
+        hud.stars.style.display = "none";
         setText(hud.alarm, "");
     }
 
@@ -12280,18 +13614,49 @@ function updateHud(dt) {
         setText(hud.obj, "📍 " + waypoint.label + "  (" + Math.round(Math.hypot(waypoint.x - player.position.x, waypoint.z - player.position.z)) + " m)");
     } else hud.obj.style.display = "none";
     hud.scope.style.display = equipped === "sniper" && adsT > 0.85 && !vehicle ? "block" : "none";
-    let line = "Arma guardada";
+    // arma y munición (o velocímetro si vas manejando)
+    let wn = "Sin arma", big = "", small = "", bar = 0, barCol = "#ffb547";
+    const ammoOf = (k) => inv.mag[k] + "|" + inv.reserve[k];
     if (vehicle) {
-        const hp = Math.max(0, Math.round((vehicle.hp === undefined ? 1 : vehicle.hp / carMaxHp(vehicle)) * 100));
-        line = "🚗 " + Math.round(Math.abs(vehicle.speed) * 3.6) + " km/h · Auto " + hp + "%" + (equipped ? " · " + WEAPONS[equipped].name + " " + inv.mag[equipped] + "/" + inv.reserve[equipped] : "");
-    } else if (ride) line = "🚗 Pasajero de " + ride.name + (equipped ? " · " + WEAPONS[equipped].name + " " + inv.mag[equipped] + "/" + inv.reserve[equipped] : "");
-    else if (equipped === "grenade") line = "Granada x" + inv.grenades;
+        const hpk = vehicle.hp === undefined ? 1 : vehicle.hp / carMaxHp(vehicle);
+        wn = equipped ? WEAPONS[equipped].name + "  " + ammoOf(equipped).replace("|", " / ") : "Auto";
+        big = String(Math.round(Math.abs(vehicle.speed) * 3.6));
+        small = "km/h";
+        bar = Math.max(0, hpk); barCol = hpk < 0.3 ? "#ff5c8a" : "#35e0d0";
+    } else if (ride) {
+        wn = "Pasajero de " + ride.name;
+        if (equipped) { big = String(inv.mag[equipped]); small = "/ " + inv.reserve[equipped]; bar = inv.mag[equipped] / WEAPONS[equipped].mag; }
+    } else if (equipped === "grenade") { wn = "Granada"; big = String(inv.grenades); small = ""; }
     else if (equipped) {
         const w = WEAPONS[equipped];
-        line = reloading ? w.name + " · recargando…" : w.name + "  " + inv.mag[equipped] + " / " + inv.reserve[equipped];
+        wn = w.name + (silenced() ? " · silenciada" : "") + (reloading ? " · recargando" : "");
+        big = String(inv.mag[equipped]); small = "/ " + inv.reserve[equipped];
+        bar = inv.mag[equipped] / w.mag;
+        if (inv.mag[equipped] <= Math.max(2, w.mag * 0.2)) barCol = "#ff5c8a";
     }
-    setText(hud.weapon, line);
-    setText(hud.items, "Granadas (4): " + inv.grenades + "   ·   Botiquines (H): " + inv.medkits + "   ·   Cargas explosivas: " + inv.bombs + (inv.silencer ? "   ·   🔇 Silenciador (Y): " + (inv.silOn ? "puesto" : "quitado") : "") + fmtLoot());
+    setText(hud.wname, wn);
+    setText(hud.ammoBig, big);
+    setText(hud.ammoSmall, small);
+    hud.ammoBig.style.color = barCol === "#ff5c8a" && !vehicle ? "#ff5c8a" : "#fff1de";
+    hud.wbar.style.display = big ? "block" : "none";
+    hud.wbarFill.style.width = (bar * 100).toFixed(1) + "%";
+    hud.wbarFill.style.background = barCol;
+    const L = inv.loot || { joyas: 0, mercancia: 0 };
+    const chips = [["4", "Granadas", inv.grenades], ["H", "Botiquines", inv.medkits], ["", "Cargas", inv.bombs]];
+    if (inv.silencer) chips.push(["Y", "Silenciador", inv.silOn ? "puesto" : "quitado"]);
+    if (L.joyas + L.mercancia > 0) chips.push(["", "Bolsa", fmt(L.joyas + L.mercancia)]);
+    const key = chips.map((c) => c.join(":")).join("|");
+    if (hud.items.dataset.k !== key) {
+        hud.items.dataset.k = key;
+        hud.items.innerHTML = "";
+        for (const [k, label, v] of chips) {
+            const c = el("span", "display:inline-flex;align-items:center;gap:6px;background:rgba(23,10,38,.62);padding:3px 9px 3px 4px;border-radius:7px;font-size:12px;font-weight:600;box-shadow:0 0 0 1px rgba(255,241,222,.14);", hud.items);
+            if (k) el("b", "display:inline-block;min-width:17px;padding:0 4px;border-radius:4px;background:#fff1de;color:#170a26;font-size:11px;text-align:center;", c, k);
+            else c.style.paddingLeft = "9px";
+            el("span", "opacity:.8;", c, label);
+            el("span", "", c, String(v));
+        }
+    }
 
     hud.call.style.display = callProgress > 0 ? "block" : "none";
     if (callProgress > 0) hud.callFill.style.width = Math.min(100, callProgress * 100) + "%";
@@ -12610,13 +13975,14 @@ const SHOP_ITEMS = [
 ];
 
 function panelButton(parent, label, enabled, onClick, color) {
-    const btn = el("button", "padding:8px 14px;border-radius:8px;border:none;font-weight:bold;cursor:pointer;min-width:110px;", parent, label);
+    const btn = el("button", "padding:8px 14px;border-radius:10px;border:none;font:700 14px 'DM Sans',sans-serif;cursor:pointer;min-width:110px;color:#170a26;", parent, label);
     if (!enabled) {
         btn.disabled = true;
-        btn.style.opacity = 0.45;
+        btn.style.background = "rgba(255,241,222,.12)";
+        btn.style.color = "rgba(255,241,222,.5)";
         btn.style.cursor = "not-allowed";
     } else {
-        btn.style.background = color || "#e5c44d";
+        btn.style.background = color === "#8ecbff" ? "#35e0d0" : (color || "#ffb547");
         btn.addEventListener("click", onClick);
     }
     return btn;
@@ -12664,7 +14030,9 @@ function renderAtm() {
 }
 
 function openPanel(render) {
+    if (render === renderPhone) { openPhone(phoneTab === "imperio" ? "home" : phoneTab); return; }
     if (dead) return;
+    closePhone();
     uiOpen = true;
     mouseDown = false;
     zooming = false;
@@ -12679,6 +14047,7 @@ const openAtm = () => openPanel(renderAtm);
 
 function closePanel() {
     uiOpen = false;
+    closePhone();
     hud.panel.style.display = "none";
     lockPointer();
 }
@@ -12812,8 +14181,9 @@ function updateCamera(dt) {
         shake = Math.max(0, shake - dt * 2);
     }
     recoilPitch *= Math.exp(-dt * 8);
+    recoilYaw *= Math.exp(-dt * 9);
     camera.rotation.order = "YXZ";
-    camera.rotation.set(camPitch + recoilPitch, viewYaw, 0);
+    camera.rotation.set(camPitch + recoilPitch, viewYaw + recoilYaw, 0);
     if (sun) {
         const cx = Math.round(camera.position.x / 4) * 4, cz = Math.round(camera.position.z / 4) * 4;
         sun.target.position.set(cx, 0, cz);
@@ -12862,7 +14232,10 @@ async function startGame(mode, code) {
     setQuality(1, true);
     createHud();
     createPlayer();
+    worldBuilding = true;
     createCity();
+    worldBuilding = false;
+    registerSyncObjects();
     applyShadows(scene);
     mapCanvas = buildMapCanvas();
     buildViewModels();
@@ -12950,7 +14323,7 @@ const WEATHER_SLOT = 180000;   // 3 minutos
 const W = { cur: { cloud: 0, rain: 0, storm: 0, fog: 0 }, idx: -1, base: null, rain: null, flashT: 0, nextBolt: 0, wet: [], rainGain: null };
 
 function weatherNow() {
-    const slot = Math.floor(Date.now() / WEATHER_SLOT);
+    const slot = Math.floor(netNow() / WEATHER_SLOT);
     const h = Math.abs(Math.imul(slot ^ 0x5bd1e995, 2654435761) >>> 0);
     return WEATHER_BAG[h % WEATHER_BAG.length];
 }
@@ -13028,7 +14401,7 @@ const _dc1 = new THREE.Color(), _dc2 = new THREE.Color(), _moonDir = new THREE.V
 // la hora que corre igual para todos; el día pasa más lento que la noche
 function dayHour() {
     if (dayOverride !== null) return dayOverride;
-    const p = ((Date.now() + 7 * 60000) % DAY_MS) / DAY_MS;   // 0..1
+    const p = ((netNow() + 7 * 60000) % DAY_MS) / DAY_MS;   // 0..1 (hora del servidor: igual para todos)
     // 0..0.75 = de 6:00 a 20:00 ; 0.75..1 = de 20:00 a 6:00
     return p < 0.75 ? 6 + (p / 0.75) * 14 : (20 + ((p - 0.75) / 0.25) * 10) % 24;
 }
@@ -13510,9 +14883,10 @@ function onKeyPress(k) {
     if (!gameStarted) return;
     if (hackGame) { if (k === " ") hackPress(); return; }
     if (k === "p" && !mapOpen && !dead) {
-        if (uiOpen) closePanel(); else openPanel(renderPhone);
+        if (uiOpen) closePanel(); else openPhone("home");
         return;
     }
+    if (phoneOpen && phoneKey(k)) return;
     if (k === "tab") { showBoard(true); return; }
     if (k === "m" && !uiOpen && !dead) { toggleMap(); return; }
     if (k === "g") { setQuality((quality + 2) % 3); return; }
@@ -13552,7 +14926,9 @@ function onKeyPress(k) {
 }
 
 window.addEventListener("keydown", (event) => {
-    if (event.key === " " || event.key === "Tab") event.preventDefault();
+    const tag = document.activeElement && document.activeElement.tagName;
+    if ((tag === "INPUT" || tag === "TEXTAREA") && event.key !== "Escape") return;
+    if (event.key === " " || event.key === "Tab" || (phoneOpen && /^Arrow|Backspace/.test(event.key))) event.preventDefault();
     const k = event.key.toLowerCase();
     if (!event.repeat) onKeyPress(k);
     if (!mapOpen) keys[k] = true;
@@ -13590,7 +14966,7 @@ document.addEventListener("pointerlockchange", () => {
 
 window.addEventListener("mousemove", (event) => {
     if (document.pointerLockElement !== canvas || uiOpen || dead || mapOpen) return;
-    const sens = 0.0025 * (camera.fov / 75);
+    const sens = 0.0025 * (camera.fov / 75) * (profile.sens || 1);
     vmSway.x = THREE.MathUtils.clamp(vmSway.x + event.movementX * 0.00012, -0.04, 0.04);
     vmSway.y = THREE.MathUtils.clamp(vmSway.y + event.movementY * 0.00012, -0.04, 0.04);
     if (inCar()) {
