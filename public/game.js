@@ -13925,16 +13925,216 @@ function updateHorror(dt) {
             o.connect(gg); gg.connect(aOut()); o.start(); o.stop(actx.currentTime + 1.35);
         }
         setTimeout(() => {
-            if (hud.scare) hud.scare.style.display = "none";
-            if (vehicle) { const c = vehicle; exitCar(); damageCar(c, 9999); }
-            godModeOff();
-            damagePlayer(9999);
-            if (hud.deathText) hud.deathText.textContent = "El Cobrador te alcanzó. No debiste hacer eso.";
+            // no te mata: te lleva al otro lado
+            enterLimbo();
             endHorror();
-        }, 1100);
+        }, 1300);
     }
 }
 function godModeOff() { godMode = false; }
+
+// =====================================================================
+// EL OTRO LADO: si El Cobrador te atrapa no te mueres… despiertas aquí.
+// Pasillos oscuros que nunca se acaban, luces rojas que parpadean, susurros
+// y su cara que aparece y desaparece. No hay salida: solo reiniciando el juego.
+// =====================================================================
+let limbo = null;
+const LIMBO_TILE = 48, LIMBO_CELL = 8;
+const LIMBO_TEXTS = ["¿Por qué lo hiciste?", "Aquí no hay policías.", "Nadie va a venir por ti.", "60.", "Sigue caminando.",
+    "Ya no hay salida.", "Te está viendo.", "Ellos también tenían familia.", "No mires atrás.", "Shhh…"];
+
+function enterLimbo() {
+    if (limbo) return;
+    if (vehicle) exitCar();
+    closePanel();
+    holster();
+    const S = new THREE.Scene();
+    S.background = new THREE.Color(0x050102);
+    S.fog = new THREE.Fog(0x0b0203, 2, 30);
+    S.add(new THREE.HemisphereLight(0xb04030, 0x200808, 1.1));
+    const lamp = new THREE.PointLight(0xff5a40, 40, 18, 1.4);
+    S.add(lamp);
+    // pasillos: cuadros de 8 m con paredes al azar (el mismo patrón se repite para siempre)
+    const R = mulberry32(666), walls = [];
+    const n = LIMBO_TILE / LIMBO_CELL;
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+        const x = i * LIMBO_CELL, z = j * LIMBO_CELL;
+        if (R() < 0.45) walls.push([x, x + LIMBO_CELL, z - 0.2, z + 0.2]);
+        if (R() < 0.45) walls.push([x - 0.2, x + 0.2, z, z + LIMBO_CELL]);
+        if (R() < 0.15) walls.push([x + 3, x + 5, z + 3, z + 5]);   // columna
+    }
+    const wallM = new THREE.MeshStandardMaterial({ color: 0x7a5444, roughness: 0.92 });
+    const wim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 3.4, 1), wallM, walls.length * 9);
+    const lightM = new THREE.MeshBasicMaterial({ color: 0xff5040 });
+    const lim = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.6, 0.35), lightM, n * n * 9);
+    const o = new THREE.Object3D();
+    let k = 0, kl = 0;
+    for (let tx = -1; tx <= 1; tx++) for (let tz = -1; tz <= 1; tz++) {
+        const ox = tx * LIMBO_TILE, oz = tz * LIMBO_TILE;
+        for (const w of walls) {
+            o.position.set(ox + (w[0] + w[1]) / 2, 1.7, oz + (w[2] + w[3]) / 2);
+            o.scale.set(w[1] - w[0], 1, w[3] - w[2]);
+            o.rotation.set(0, 0, 0);
+            o.updateMatrix();
+            wim.setMatrixAt(k++, o.matrix);
+        }
+        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+            o.position.set(ox + i * LIMBO_CELL + 4, 3.38, oz + j * LIMBO_CELL + 4);
+            o.rotation.set(Math.PI / 2, 0, 0);
+            o.scale.set(1, 1, 1);
+            o.updateMatrix();
+            lim.setMatrixAt(kl++, o.matrix);
+        }
+    }
+    S.add(wim, lim);
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x1a110e, roughness: 0.35, metalness: 0.2 }));
+    floor.rotation.x = -Math.PI / 2;
+    S.add(floor);
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x140d0b, roughness: 1 }));
+    ceil.rotation.x = Math.PI / 2;
+    ceil.position.y = 3.4;
+    S.add(ceil);
+    // su cara, que aparece a lo lejos
+    const faceTex = new THREE.TextureLoader().load("personajes/cobrador_cara.png");
+    faceTex.colorSpace = THREE.SRGBColorSpace;
+    const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: faceTex, transparent: true, depthWrite: false, fog: false, color: 0xffb0b0 }));
+    face.scale.set(1.1, 1.37, 1);
+    face.visible = false;
+    S.add(face);
+    // pantalla: sin HUD, solo textos que aparecen y se van
+    hud.root.style.display = "none";
+    const ov = el("div", "position:fixed;inset:0;z-index:1001;pointer-events:none;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 40%,rgba(0,0,0,.85) 100%);", document.body);
+    const txt = el("div", "font-family:Anton,Impact,sans-serif;font-size:min(64px,8vw);color:#c41a1a;letter-spacing:.04em;text-align:center;opacity:0;transition:opacity 1.6s;text-shadow:0 0 30px rgba(255,0,0,.4);max-width:86vw;", ov);
+    const flash = el("div", "position:fixed;inset:0;z-index:1002;pointer-events:none;background:#000;opacity:1;transition:opacity 3s;", document.body);
+    setTimeout(() => { flash.style.opacity = 0; }, 400);
+    const music = horrorMusic();
+    if (music) music.out.gain.linearRampToValueAtTime(0.28, actx.currentTime + 4);
+    limbo = {
+        S, lamp, walls, face, ov, txt, flash, music, lightM, t: 0, x: 4, z: 4, vy: 0,
+        nextText: 4, textOff: 0, nextFace: rnd(10, 18), faceT: 0, stareT: 0, nextNoise: 3, nextStep: rnd(8, 14), steps: 0, blackT: 0, hinted: false
+    };
+    yaw = 0; pitch = 0;
+}
+
+function limboBlocked(x, z) {
+    const r = 0.4;
+    const lx = ((x % LIMBO_TILE) + LIMBO_TILE) % LIMBO_TILE, lz = ((z % LIMBO_TILE) + LIMBO_TILE) % LIMBO_TILE;
+    for (const w of limbo.walls) for (const ox of [-LIMBO_TILE, 0, LIMBO_TILE]) for (const oz of [-LIMBO_TILE, 0, LIMBO_TILE]) {
+        if (lx + r > w[0] + ox && lx - r < w[1] + ox && lz + r > w[2] + oz && lz - r < w[3] + oz) return true;
+    }
+    return false;
+}
+
+function limboSay(t, sec) {
+    const L = limbo;
+    L.txt.textContent = t;
+    L.txt.style.opacity = 1;
+    L.textOff = L.t + (sec || 3.5);
+}
+
+function updateLimbo(dt) {
+    const L = limbo;
+    L.t += dt;
+    // caminar (más lento que en la ciudad: aquí todo pesa)
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    let mx = 0, mz = 0;
+    if (keys["w"]) { mx += fx; mz += fz; }
+    if (keys["s"]) { mx -= fx; mz -= fz; }
+    if (keys["d"]) { mx += rx; mz += rz; }
+    if (keys["a"]) { mx -= rx; mz -= rz; }
+    const ml = Math.hypot(mx, mz);
+    const moving = ml > 0;
+    if (moving) {
+        const sp = (keys["shift"] ? 4.2 : 2.6) * dt / ml;
+        if (!limboBlocked(L.x + mx * sp, L.z)) L.x += mx * sp;
+        if (!limboBlocked(L.x, L.z + mz * sp)) L.z += mz * sp;
+        L.stepT = (L.stepT || 0) - dt;
+        if (L.stepT <= 0 && actx) { L.stepT = keys["shift"] ? 0.36 : 0.55; noiseHit(actx.currentTime, 0.07, 0.12, "lowpass", 500); }
+    }
+    // se repite para siempre: al salir de un cuadro grande regresas al mismo lugar (sin que se note)
+    if (L.x > LIMBO_TILE) L.x -= LIMBO_TILE; else if (L.x < 0) L.x += LIMBO_TILE;
+    if (L.z > LIMBO_TILE) L.z -= LIMBO_TILE; else if (L.z < 0) L.z += LIMBO_TILE;
+    const bob = moving ? Math.sin(L.t * (keys["shift"] ? 11 : 7)) * 0.04 : 0;
+    camera.position.set(L.x, 1.65 + bob, L.z);
+    camera.rotation.order = "YXZ";
+    camera.rotation.set(pitch, yaw, Math.sin(L.t * 0.4) * 0.015);
+    camera.updateMatrixWorld();
+    L.lamp.position.set(L.x, 3.1, L.z);
+    // luces que parpadean y a veces se apagan todas
+    L.blackT -= dt;
+    const flick = Math.random() < 0.04 ? 0.2 : 1;
+    const on = L.blackT > 0 ? 0.03 : flick;
+    L.lamp.intensity = 40 * on;
+    L.lightM.color.setRGB(1 * on, 0.3 * on, 0.25 * on);
+    // textos
+    if (L.t > L.textOff && L.txt.style.opacity !== "0") L.txt.style.opacity = 0;
+    if (L.t > L.nextText) {
+        L.nextText = L.t + rnd(9, 16);
+        limboSay(LIMBO_TEXTS[Math.floor(Math.random() * LIMBO_TEXTS.length)]);
+    }
+    if (!L.hinted && L.t > 70) {
+        L.hinted = true;
+        L.nextText = L.t + 14;
+        limboSay("La única forma de salir es despertar… (reinicia el juego)", 7);
+    }
+    // su cara aparece al fondo del pasillo; si la miras mucho, grita y desaparece
+    if (L.t > L.nextFace && !L.face.visible) {
+        const a = yaw + rnd(-0.5, 0.5), dist = rnd(9, 16);
+        const px = L.x - Math.sin(a) * dist, pz = L.z - Math.cos(a) * dist;
+        if (!limboBlocked(px, pz)) {
+            L.face.position.set(px, 1.7, pz);
+            L.face.visible = true;
+            L.faceT = rnd(2.5, 5);
+            L.stareT = 0;
+            if (actx) noiseHit(actx.currentTime, 1.4, 0.2, "bandpass", 700, 8, undefined, 250);
+        }
+        L.nextFace = L.t + rnd(12, 22);
+    }
+    if (L.face.visible) {
+        L.faceT -= dt;
+        const dx = L.face.position.x - L.x, dz = L.face.position.z - L.z, d = Math.hypot(dx, dz);
+        const look = (dx * fx + dz * fz) / (d || 1);
+        if (look > 0.93) L.stareT += dt;
+        // se acerca cuando no lo ves
+        if (look < 0.5) { L.face.position.x -= dx / d * dt * 3; L.face.position.z -= dz / d * dt * 3; }
+        L.face.material.opacity = 0.6 + Math.random() * 0.4;
+        if (L.stareT > 1.4 || d < 2) {
+            L.face.visible = false;
+            L.blackT = 0.6;
+            shake = 0.4;
+            if (actx) {
+                noiseHit(actx.currentTime, 0.8, 0.8, "bandpass", 1300, 0.8);
+                const os = actx.createOscillator(), g = actx.createGain();
+                os.type = "sawtooth"; os.frequency.setValueAtTime(700, actx.currentTime); os.frequency.exponentialRampToValueAtTime(180, actx.currentTime + 0.7);
+                g.gain.setValueAtTime(0.12, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.8);
+                os.connect(g); g.connect(aOut()); os.start(); os.stop(actx.currentTime + 0.85);
+            }
+        } else if (L.faceT <= 0) L.face.visible = false;
+    }
+    // ruidos: golpes lejanos y pasos que te siguen (pero no hay nadie)
+    L.nextNoise -= dt;
+    if (L.nextNoise <= 0 && actx) {
+        L.nextNoise = rnd(5, 11);
+        const kind = Math.random();
+        if (kind < 0.4) for (let i = 0; i < 3; i++) thump(actx.currentTime + i * 0.28, 90, 40, 0.18, 0.25);
+        else if (kind < 0.7) noiseHit(actx.currentTime, 1.8, 0.1, "bandpass", rnd(1500, 2800), 14, undefined, rnd(500, 900));
+        else { L.blackT = rnd(1, 2.5); thump(actx.currentTime, 50, 30, 0.4, 0.4); }
+    }
+    L.nextStep -= dt;
+    if (L.nextStep <= 0 && actx) {
+        if (!moving) for (let i = 0; i < 4; i++) {
+            const t0 = actx.currentTime + i * 0.5;
+            let dest = aOut();
+            if (actx.createStereoPanner) { const p = actx.createStereoPanner(); p.pan.value = rnd(-0.6, 0.6); p.connect(aOut()); dest = p; }
+            noiseHit(t0, 0.08, 0.06 + i * 0.03, "lowpass", 600, 0, dest);
+        }
+        L.nextStep = rnd(10, 18);
+    }
+    if (shake > 0) { camera.position.x += rnd(-1, 1) * shake * 0.05; camera.position.y += rnd(-1, 1) * shake * 0.05; shake = Math.max(0, shake - dt); camera.updateMatrixWorld(); }
+    renderer.setRenderTarget(null);
+    renderer.clear();
+    renderer.render(L.S, camera);
+}
 
 // =====================================================================
 // AUTOS 2: cámara en tercera persona, disparar desde el auto,
@@ -15557,6 +15757,7 @@ function animate() {
     if (!gameStarted) return;
     requestAnimationFrame(animate);
     const dt = Math.min(clock.getDelta(), 0.05);
+    if (limbo) { updateLimbo(dt); return; }
 
     updateHack(dt);
     if (mapOpen && !netOn) {   // el juego se pausa mientras ves el mapa (solo en modo individual)
@@ -15655,7 +15856,7 @@ function renderFrame() {
 // CONTROLES
 // =====================================================================
 function onKeyPress(k) {
-    if (!gameStarted) return;
+    if (!gameStarted || limbo) return;
     if (hackGame) { if (k === " ") hackPress(); return; }
     if (k === "p" && !mapOpen && !dead) {
         if (uiOpen) closePanel(); else openPhone("home");
@@ -15758,7 +15959,7 @@ window.addEventListener("mousemove", (event) => {
 });
 
 window.addEventListener("mousedown", (event) => {
-    if (!gameStarted || uiOpen || dead || mapOpen || document.pointerLockElement !== canvas) return;
+    if (!gameStarted || uiOpen || dead || mapOpen || limbo || document.pointerLockElement !== canvas) return;
     if (event.button === 0) {
         if (inCar() && !equipped) return;
         mouseDown = true;
