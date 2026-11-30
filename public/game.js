@@ -13467,17 +13467,48 @@ function amigoSpots() {
     return spots;
 }
 
+// Él mismo es la foto: un recorte de su cuerpo parado en la banqueta (siempre te da la cara).
+// Para hablarle tienes que mirarlo y estar cerca.
+const AMIGO_CUT = {
+    dormido: "personajes/amigo_dormido_c.png", despierto: "personajes/amigo_despierto_c.png",
+    enojado: "personajes/amigo_enojado_c.png", feliz: "personajes/amigo_feliz_c.png"
+};
 function createAmigo() {
     const spots = amigoSpots();
     if (!spots.length) return;
-    const outfit = Object.assign(randomOutfit(), {
-        female: false, top: "shirt", topColor: 0x6a9be0, inner: 0xf2e6cf, bottom: "pants", bottomColor: 0x23262e, denim: false,
-        fit: "normal", skin: 0xf0c6a4, hair: 0x1c130e, hairStyle: "short", facial: "none", beard: false, hat: null, glasses: false,
-        chain: false, build: 1.18, height: 1, shoe: 0x1a1a1a, sole: 0x2a2a2a
-    });
-    const h = buildHuman(outfit);
-    scene.add(h.root);
-    (h.meshes || [h.mesh]).forEach((m) => { if (m) { m.castShadow = true; m.receiveShadow = true; } });
+    const loader = new THREE.TextureLoader(), tex = {};
+    for (const k in AMIGO_CUT) {
+        tex[k] = loader.load(AMIGO_CUT[k], (t) => { t.userData.aspect = t.image.width / t.image.height; if (amigo && amigo.state === k) amigoSetState(k); });
+        tex[k].colorSpace = THREE.SRGBColorSpace;
+        tex[k].anisotropy = 4;
+    }
+    const mat2 = new THREE.MeshStandardMaterial({ map: tex.dormido, transparent: true, alphaTest: 0.35, roughness: 1, metalness: 0, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: tex.dormido, emissiveIntensity: 0.18 });
+    const geo = new THREE.PlaneGeometry(1, 1);
+    geo.translate(0, 0.5, 0);
+    const body = new THREE.Mesh(geo, mat2);
+    body.castShadow = true;
+    const g = new THREE.Group();
+    g.add(body);
+    // cartón en el piso y una caja enfrente (donde se acaba la foto), con un vasito para las monedas
+    const card = new THREE.Mesh(UNIT_BOX, mat(0xa98258, { roughness: 1 }));
+    card.scale.set(1.5, 0.03, 1.1); card.position.set(0, 0.015, 0.1);
+    card.receiveShadow = true;
+    g.add(card);
+    const boxM = mat(0xb48a5c, { roughness: 0.95 });
+    const bx = new THREE.Mesh(UNIT_BOX, boxM);
+    bx.scale.set(0.95, 0.32, 0.4); bx.position.set(0, 0.16, -0.38);
+    bx.castShadow = true;
+    g.add(bx);
+    const flap = new THREE.Mesh(UNIT_BOX, boxM);
+    flap.scale.set(0.95, 0.02, 0.3); flap.position.set(0, 0.33, -0.62); flap.rotation.x = -0.5;
+    g.add(flap);
+    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 0.13, 12, 1, true), mat(0xf2ede0, { side: THREE.DoubleSide }));
+    cup.position.set(0.5, 0.065, -0.72);
+    g.add(cup);
+    const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.005, 10), mat(0xd4af37, { metalness: 0.9, roughness: 0.3 }));
+    coin.position.set(0.5, 0.03, -0.72);
+    g.add(coin);
+    scene.add(g);
     // las "Z" de que está dormido
     const cv = document.createElement("canvas");
     cv.width = 128; cv.height = 128;
@@ -13488,18 +13519,26 @@ function createAmigo() {
     cx.font = "bold 50px Anton, Impact, sans-serif";
     cx.strokeText("z", 74, 56); cx.fillText("z", 74, 56);
     const zzz = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false }));
-    zzz.scale.setScalar(0.7);
+    zzz.scale.setScalar(0.6);
     scene.add(zzz);
     const icon = { x: 0, z: 0, type: "amigo" };
     mapIcons.push(icon);
-    amigo = { h, spots, zzz, icon, slot: -1, spot: null, awake: 0, doneSlot: -1, look: 0 };
+    amigo = { g, body, tex, mat: mat2, spots, zzz, icon, slot: -1, spot: null, doneSlot: -1, state: "dormido", stateUntil: 0, aimed: false, posV: new THREE.Vector3(), ray: new THREE.Raycaster() };
     interactables.push({
         get pos() { return amigo.spot ? amigo.posV : v3(9999, 0, 9999); },
-        r: 2.4,
-        prompt: () => amigo.doneSlot === amigo.slot ? null : "E: despertarlo",
-        use: () => { if (amigo.doneSlot !== amigo.slot) openAmigoTalk(); }
+        r: 7,
+        prompt: () => !amigo.aimed ? null : amigo.doneSlot === amigo.slot ? "Ya se volvió a dormir…" : (amigo.state === "dormido" ? "E: despertarlo" : "E: hablarle"),
+        use: () => { if (amigo.aimed && amigo.doneSlot !== amigo.slot) openAmigoTalk(); }
     });
-    amigo.posV = new THREE.Vector3();
+}
+function amigoSetState(k) {
+    const A = amigo;
+    A.state = k;
+    const t = A.tex[k];
+    A.mat.map = t; A.mat.emissiveMap = t; A.mat.needsUpdate = true;
+    const asp = (t.userData && t.userData.aspect) || 0.6;
+    A.h0 = k === "dormido" ? 1.5 : 1.62;
+    A.body.scale.set(A.h0 * asp, A.h0, 1);
 }
 
 function updateAmigo(dt) {
@@ -13512,54 +13551,45 @@ function updateAmigo(dt) {
         A.spot = A.spots[i];
         A.posV.set(A.spot.x, 0, A.spot.z);
         A.icon.x = A.spot.x; A.icon.z = A.spot.z;
+        amigoSetState("dormido");
     }
-    const S = A.spot, pp = player.position;
-    const d = Math.hypot(pp.x - S.x, pp.z - S.z);
-    A.h.root.visible = d < 170;
-    if (!A.h.root.visible) { A.zzz.visible = false; return; }
-    A.awake += ((amigoTalk ? 1 : 0) - A.awake) * Math.min(1, dt * 4);
-    const w = A.awake;
-    A.h.root.position.set(S.x, -0.5, S.z);
-    A.h.root.rotation.set(0, S.yaw, 0);
-    // sentado en el piso, recargado en la pared; dormido con la cabeza de lado
-    const breathe = Math.sin(elapsed * 1.6) * 0.03 * (1 - w);
-    const look = w > 0.5 ? THREE.MathUtils.clamp(wrapAngle(Math.atan2(-(pp.x - S.x), -(pp.z - S.z)) - S.yaw), -0.8, 0.8) : 0;
-    A.look += (look - A.look) * Math.min(1, dt * 5);
-    poseHuman(A.h, { sit: 1, t: 0, look: A.look });
-    const B = A.h.bones;
-    addRot(B.shinL, 1.35, 0, 0);
-    addRot(B.shinR, 1.25, 0, 0);
-    addRot(B.thL, -0.1, 0, 0.12);
-    addRot(B.thR, -0.1, 0, -0.12);
-    addRot(B.chest, 0.12 - 0.25 * (1 - w) + breathe, 0, 0);
-    addRot(B.head, -0.55 * (1 - w), 0, 0.35 * (1 - w));
-    addRot(B.upL, 0.35 + w * 0.2, 0, 0.1);
-    addRot(B.foL, 0.9, 0, 0);
-    if (amigoTalk && amigoTalk.stage === "ask") {     // estira la mano pidiendo
-        addRot(B.upR, 1.25, 0, -0.15);
-        addRot(B.foR, 0.25, 0, 0);
-    } else {
-        addRot(B.upR, 0.35 + w * 0.2, 0, -0.1);
-        addRot(B.foR, 0.9, 0, 0);
-    }
-    A.zzz.visible = w < 0.2 && A.doneSlot !== A.slot || (A.doneSlot === A.slot && !amigoTalk);
-    if (A.zzz.visible) {
+    if (A.stateUntil && elapsed > A.stateUntil && !amigoTalk) { A.stateUntil = 0; amigoSetState("dormido"); }
+    if (!A.h0) amigoSetState(A.state);
+    const S = A.spot, cp = camera.position;
+    const d = Math.hypot(cp.x - S.x, cp.z - S.z);
+    A.g.visible = d < 170;
+    A.zzz.visible = false;
+    A.aimed = false;
+    if (!A.g.visible) return;
+    A.g.position.set(S.x, 0, S.z);
+    A.g.rotation.y = S.yaw;
+    // la foto siempre mira hacia ti (solo gira de lado)
+    A.body.rotation.y = Math.atan2(cp.x - S.x, cp.z - S.z) - S.yaw;
+    A.body.position.set(0, 0.02, 0.05);
+    // respira cuando duerme; brinquito cuando le hablas
+    const sleeping = A.state === "dormido";
+    const bob = sleeping ? 1 + Math.sin(elapsed * 1.7) * 0.012 : 1 + Math.max(0, Math.sin(elapsed * 9)) * 0.015;
+    A.body.scale.y = A.h0 * bob;
+    A.body.rotation.z = sleeping ? 0.06 : 0;
+    if (sleeping && A.doneSlot !== A.slot || (sleeping && !amigoTalk)) {
+        A.zzz.visible = true;
         const k = (elapsed * 0.6) % 1;
-        A.zzz.position.set(S.x + Math.sin(S.yaw) * -0.2, 1.25 + k * 0.6, S.z + Math.cos(S.yaw) * -0.2);
+        A.zzz.position.set(S.x + Math.sin(S.yaw) * -0.15, A.h0 + 0.15 + k * 0.5, S.z + Math.cos(S.yaw) * -0.15);
         A.zzz.material.opacity = Math.sin(k * Math.PI);
     }
-    // tarjeta con la foto cuando te acercas
-    if (!hud.amigoCard) {
-        hud.amigoCard = el("div", "position:absolute;left:50%;bottom:7%;transform:translateX(-50%);display:none;align-items:center;gap:12px;background:rgba(23,10,38,.82);backdrop-filter:blur(6px);padding:8px 14px 8px 8px;border-radius:14px;box-shadow:0 0 0 1px rgba(255,241,222,.16),0 10px 30px rgba(0,0,0,.4);", hud.root);
-        const im = el("img", "width:58px;height:72px;object-fit:cover;border-radius:9px;", hud.amigoCard);
-        im.src = AMIGO_PIC.dormido;
-        el("div", "font-size:14px;font-weight:600;max-width:220px;line-height:1.35;", hud.amigoCard, "Alguien está dormido en la banqueta… se ve que no ha tenido un buen día.");
+    // ¿lo estás mirando? (la mira tiene que estar sobre él)
+    if (d < 7 && !vehicle && !uiOpen) {
+        camera.getWorldDirection(_aim);
+        A.ray.set(cp, _aim);
+        A.ray.far = 8;
+        A.body.updateMatrixWorld(true);
+        A.aimed = A.ray.intersectObject(A.body, false).length > 0;
     }
-    hud.amigoCard.style.display = d < 6 && !amigoTalk && A.doneSlot !== A.slot && !uiOpen && !vehicle ? "flex" : "none";
 }
 
 function openAmigoTalk() {
     amigoTalk = { stage: "ask" };
+    amigoSetState("despierto");
     openPanel(renderAmigoTalk);
     tone(520, 0.08, 0.05, "sine"); tone(390, 0.12, 0.05, "sine", 0.1);
 }
@@ -13569,6 +13599,8 @@ function amigoAnswer(give) {
         if (cash < AMIGO_ASK) return;
         cash -= AMIGO_ASK;
         amigoTalk.stage = "feliz";
+        amigoSetState("feliz");
+        amigo.stateUntil = elapsed + 8;
         cashSound();
         setTimeout(() => {
             cash += AMIGO_GIVE;
@@ -13578,6 +13610,8 @@ function amigoAnswer(give) {
         }, 900);
     } else {
         amigoTalk.stage = "enojado";
+        amigoSetState("enojado");
+        amigo.stateUntil = elapsed + 8;
         tone(200, 0.25, 0.06, "sawtooth");
     }
     amigo.doneSlot = amigo.slot;
@@ -13590,28 +13624,28 @@ function amigoKey(k) {
     if (k === "escape" || (amigoTalk.stage !== "ask" && (k === "e" || k === "enter" || k === " "))) { closePanel(); return true; }
     return false;
 }
+// lo que dice y tus opciones (abajo, para que lo sigas viendo a él)
 function renderAmigoTalk() {
     if (!amigoTalk) return;
     const p = hud.panel, T = amigoTalk;
     p.innerHTML = "";
-    p.style.width = "min(560px,94vw)";
-    const row = el("div", "display:flex;gap:18px;align-items:stretch;", p);
-    const pic = el("img", "width:190px;height:238px;object-fit:cover;border-radius:14px;flex:none;box-shadow:0 10px 30px rgba(0,0,0,.45);", row);
-    pic.src = T.stage === "ask" ? AMIGO_PIC.despierto : T.stage === "feliz" ? AMIGO_PIC.feliz : AMIGO_PIC.enojado;
-    const col = el("div", "flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;", row);
-    const say = (t) => el("div", "position:relative;background:#fff1de;color:#170a26;padding:13px 16px;border-radius:16px 16px 16px 4px;font-size:17px;font-weight:600;line-height:1.4;margin-bottom:14px;", col, t);
+    p.style.width = "min(460px,92vw)";
+    p.style.top = "auto"; p.style.bottom = "4%"; p.style.transform = "translateX(-50%)";
+    const say = (t) => el("div", "background:#fff1de;color:#170a26;padding:13px 16px;border-radius:16px 16px 16px 4px;font-size:17px;font-weight:600;line-height:1.4;margin-bottom:12px;", p, t);
     if (T.stage === "ask") {
         say("Ey… ¿me regalas unas Freddy coins? Ando bien bajo de lana. 🥺");
-        panelButton(col, "1 · Darle " + fmt(AMIGO_ASK) + " en Freddy coins", cash >= AMIGO_ASK, () => amigoAnswer(true), "#35e0d0").style.marginBottom = "8px";
-        if (cash < AMIGO_ASK) el("div", "font-size:12px;opacity:.65;margin:-4px 0 8px;", col, "No te alcanza: traes " + fmt(cash) + " en efectivo.");
-        panelButton(col, "2 · Rechazar", true, () => amigoAnswer(false), "#ff5c8a");
+        const r = el("div", "display:flex;gap:8px;flex-wrap:wrap;", p);
+        panelButton(r, "1 · Darle " + fmt(AMIGO_ASK), cash >= AMIGO_ASK, () => amigoAnswer(true), "#35e0d0").style.flex = "1";
+        panelButton(r, "2 · Rechazar", true, () => amigoAnswer(false), "#ff5c8a").style.flex = "1";
+        if (cash < AMIGO_ASK) el("div", "font-size:12px;opacity:.65;margin-top:6px;", p, "No te alcanza: traes " + fmt(cash) + " en efectivo.");
     } else if (T.stage === "feliz") {
         say("¡Gracias, eres buena persona! Toma, te lo regreso con intereses. 😄");
-        el("div", "font-family:Anton,Impact,sans-serif;font-size:34px;color:#3dffb0;margin-bottom:10px;", col, "+" + fmt(AMIGO_GIVE));
-        panelButton(col, "Seguir (E)", true, () => closePanel());
+        const r = el("div", "display:flex;align-items:center;gap:12px;", p);
+        el("div", "font-family:Anton,Impact,sans-serif;font-size:30px;color:#3dffb0;flex:1;", r, "+" + fmt(AMIGO_GIVE));
+        panelButton(r, "Seguir (E)", true, () => closePanel());
     } else {
         say("Órale… qué codo. Ya ni modo. 😒");
-        panelButton(col, "Seguir (E)", true, () => closePanel());
+        panelButton(p, "Seguir (E)", true, () => closePanel());
     }
 }
 
@@ -14782,7 +14816,10 @@ const openAtm = () => openPanel(renderAtm);
 function closePanel() {
     uiOpen = false;
     closePhone();
-    if (safePad || amigoTalk) { safePad = null; amigoTalk = null; hud.panel.style.width = "min(600px,94vw)"; }
+    if (safePad || amigoTalk) {
+        safePad = null; amigoTalk = null;
+        Object.assign(hud.panel.style, { width: "min(600px,94vw)", top: "50%", bottom: "auto", transform: "translate(-50%,-50%)" });
+    }
     hud.panel.style.display = "none";
     lockPointer();
 }
