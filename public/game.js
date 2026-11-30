@@ -81,12 +81,12 @@ const ICON_STYLE = {
     "bank": ["B", "#d4af37"], "guns": ["A", "#e07b2a"], "police": ["P", "#2f6fdc"],
     "hospital": ["H", "#d94141"], "atm": ["$", "#8e6bd8"], "gas": ["Gs", "#3aa655"],
     "prop": ["★", "#7f8c99"], "mission": ["!", "#ffd23f"], "club18": ["18", "#e91e63"],
-    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"]
+    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"], "amigo": ["?", "#9c69c9"]
 };
 const ICON_NAMES = {
     "24h": "Tienda 24H", "super": "Supermercado", "jewel": "Joyería", "bank": "Banco",
     "guns": "Armería", "police": "Policía", "hospital": "Hospital", "atm": "Cajero automático",
-    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar"
+    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar", "amigo": "¿Quién será? (alguien dormido en la calle)"
 };
 
 const SHIRTS = [0xe6ad37, 0xd84e4e, 0x4185d8, 0x42a477, 0x9c69c9, 0xe58b39, 0xf0f0f0, 0xb64b75, 0x2e2e3a];
@@ -5339,6 +5339,7 @@ function createTraffic() {
                     c.dir = dir;
                     c.max = rr(8, 12);
                     setCarMoving(c, true);
+                    addDriver(c, false);
                     traffic.push(c);
                 }
             }
@@ -5429,6 +5430,7 @@ function enterCar(c) {
     }
     if (c.wid !== undefined) c.taken = true;
     if (!c.nid) c.nid = ++netSeq;
+    removeDriver(c);
     if (c.tid !== undefined) { netEmit("tgone", { tid: c.tid }); trafficById.delete(c.tid); delete c.tid; }
     if (c.mode === "traffic") {
         traffic.splice(traffic.indexOf(c), 1);
@@ -8001,6 +8003,7 @@ function killNpc(n, byPlayer, how) {
 
 // Lo que pasa contigo cuando matas a alguien (policías, testigos…)
 function crimeFor(kind, p0, n) {
+    countKill();
     if (LAW[kind]) {
         copKills++;
         if (copKills % 3 === 0 && wanted > 0 && wanted < 5) { wanted++; toast("¡Mataste policías! Más refuerzos en camino", 2); }
@@ -8908,6 +8911,7 @@ function spawnPoliceCar(kind) {
         });
         if (axis === "x") c.z = laneOf(c); else c.x = laneOf(c);
         placeCar(c);
+        addDriver(c, true);
         policeCars.push(c);
         return c;
     }
@@ -9006,6 +9010,7 @@ function pursueDrive(c, dt, goal) {
 
 function deployCrew(c) {
     c.deployed = true;
+    removeDriver(c);
     c.speed = 0;
     c.pursue = false;
     c.crew = [];
@@ -11933,13 +11938,68 @@ function updateSelfAvatar(dt) {
     h.root.rotation.set(0, c.heading, 0);
     const steerLook = vehicle ? (vehicle.steer || 0) * 0.5 : 0;
     poseHuman(h, { sit: 1, t: elapsed, look: steerLook, aim: equipped && equipped !== "grenade" && !vehicle ? 1 : 0, twoHand: true });
-    if (vehicle) {   // manos al volante: brazos hacia adelante y el volante gira
-        const B = h.bones, st = (vehicle.steer || 0);
-        addRot(B.upL, -1.0, 0, 0.25 + st * 0.25);
-        addRot(B.upR, -1.0, 0, -0.25 + st * 0.25);
-        addRot(B.foL, -0.5, 0, 0);
-        addRot(B.foR, -0.5, 0, 0);
+    if (vehicle) handsOnWheel(h, vehicle.steer || 0);
+}
+
+// Manos al volante: brazos hacia adelante (no hacia atrás) y giran con el volante
+// Conductor sencillo para los autos del tráfico y las patrullas (cuerpo de la cintura para arriba)
+const driverGeos = new Map();
+const DRIVER_SKIN = [0xffdcb8, 0xf2bd91, 0xd9a070, 0xa8714a, 0x7a4b2c];
+const DRIVER_SHIRT = [0xd84e4e, 0x4185d8, 0x42a477, 0xf0f0f0, 0x2e2e3a, 0xe6ad37, 0x9c69c9, 0xb64b75];
+const DRIVER_HAIR = [0x1a1a1a, 0x3b2516, 0x6b4a2b, 0xc9a35a, 0x8a8a8a];
+function driverGeo(seed, cop) {
+    const key = cop ? "cop" + (seed % 3) : seed % 24;
+    let g = driverGeos.get(key);
+    if (g) return g;
+    const R = mulberry32(seed * 7 + 3);
+    const skin = DRIVER_SKIN[Math.floor(R() * DRIVER_SKIN.length)];
+    const shirt = cop ? 0x1d2b4a : DRIVER_SHIRT[Math.floor(R() * DRIVER_SHIRT.length)];
+    const hair = DRIVER_HAIR[Math.floor(R() * DRIVER_HAIR.length)];
+    const parts = [
+        P(UNIT_BOX, shirt, 0, 0.88, 0.03, -0.08, 0, 0, 0.4, 0.52, 0.24),          // torso
+        P(UNIT_CYL, skin, 0, 1.17, -0.03, 0, 0, 0, 0.07, 0.12, 0.07),             // cuello
+        P(UNIT_SPH, skin, 0, 1.32, -0.06, 0, 0, 0, 0.13, 0.15, 0.14),             // cabeza
+        P(UNIT_SPH, hair, 0, 1.38, -0.03, 0, 0, 0, 0.14, 0.11, 0.145)             // pelo
+    ];
+    if (cop) parts.push(P(UNIT_CYL, 0x14181f, 0, 1.45, -0.05, 0, 0, 0, 0.15, 0.06, 0.15));   // gorra
+    for (const sx of [-1, 1]) {
+        // brazo hacia el volante
+        const sh = v3(sx * 0.2, 1.08, -0.02), el = v3(sx * 0.27, 0.98, -0.25), ha = v3(sx * 0.17, 1.02, -0.48);
+        for (const [a, b, r, c] of [[sh, el, 0.055, shirt], [el, ha, 0.045, skin]]) {
+            const d = b.clone().sub(a), len = d.length();
+            const q = new THREE.Quaternion().setFromUnitVectors(UP, d.normalize());
+            const e = new THREE.Euler().setFromQuaternion(q);
+            const m = a.clone().lerp(b, 0.5);
+            parts.push(P(UNIT_CYL, c, m.x, m.y, m.z, e.x, e.y, e.z, r, len, r));
+        }
+        parts.push(P(UNIT_SPH, skin, sx * 0.17, 1.02, -0.5, 0, 0, 0, 0.045, 0.045, 0.045));
     }
+    g = mergeParts(parts);
+    driverGeos.set(key, g);
+    return g;
+}
+function addDriver(c, cop) {
+    if (c.driverMesh) return;
+    const seat = carSeatList(c.model)[0];
+    if (!seat) return;
+    const m = new THREE.Mesh(driverGeo(Math.abs(Math.round(c.x * 3 + c.z * 7)), cop), vcMat);
+    m.position.set(seat[0], seat[2], seat[1]);
+    m.castShadow = true;
+    c.mesh.add(m);
+    c.driverMesh = m;
+}
+function removeDriver(c) {
+    if (!c.driverMesh) return;
+    c.mesh.remove(c.driverMesh);
+    c.driverMesh = null;
+}
+
+function handsOnWheel(h, steer) {
+    const B = h.bones, st = THREE.MathUtils.clamp(steer, -1, 1);
+    addRot(B.upL, 1.05 - st * 0.15, 0, 0.15 + st * 0.12);
+    addRot(B.upR, 1.05 + st * 0.15, 0, -0.15 + st * 0.12);
+    addRot(B.foL, 0.55, 0, 0);
+    addRot(B.foR, 0.55, 0, 0);
 }
 
 function refreshPlayerLook() {
@@ -12768,6 +12828,7 @@ function updateRemote(r, dt) {
         r.h.root.position.set(sw.x, sw.y, sw.z);
         r.h.root.rotation.set(0, hh, 0);
         poseHuman(r.h, { sit: 1, aim: r.gun.visible ? 1 : 0, twoHand: true, t: elapsed });
+        if (!r.gun.visible) handsOnWheel(r.h, 0);
         r.tag.visible = true;
         return;
     }
@@ -12825,6 +12886,7 @@ function handleNetEvent(e) {
         npcMuzzle(f);
         addTracer(f, v3(e.t[0], e.t[1], e.t[2]), 0xffb07a, 320);
         gunSound(e.h ? "rifle" : "cop", f, 0.9);
+    } else if (e.type === "horror") { toast("😱 " + (e.fromName || "Alguien") + " mató a demasiada gente…", 3); startHorror(false);
     } else if (e.type === "pvp") { onPvpHit(e);
     } else if (e.type === "pvpKill") {
         if (e.by === myId) { hitMarker(true); toast("💀 Derribaste a " + (e.fromName || "un jugador"), 3); }
@@ -13014,6 +13076,7 @@ function carWreckVisual(c) {
     if (c.wreck) return;
     c.wreck = true; c.burnT = 0; c.speed = 0; c.mode = "wreck";
     if (!burntMat) burntMat = new THREE.MeshStandardMaterial({ color: 0x1d1b1a, roughness: 0.95, metalness: 0.2 });
+    removeDriver(c);
     c.mesh.traverse((m) => { if (m.isMesh && m.material !== burntMat) m.material = burntMat; });
     c.siren = null;
     for (const list of [traffic, policeCars]) { const i = list.indexOf(c); if (i >= 0) list.splice(i, 1); }
@@ -13055,7 +13118,7 @@ function netSendSnap(dt) {
         if (c.puppet || c === vehicle || c.tid !== undefined || (c.wid !== undefined && !c.taken) || !c.nid) continue;
         if (!remoteNear(c.x, c.z, 300)) continue;
         d.c.push([c.nid, Math.round(c.x * 10), Math.round(c.z * 10), Math.round(c.heading * 100), Math.round((c.speed || 0) * 10),
-            (c.siren ? 1 : 0) | (c.wreck ? 2 : 0) | (c.burnT > 0 ? 4 : 0)]);
+            (c.siren ? 1 : 0) | (c.wreck ? 2 : 0) | (c.burnT > 0 ? 4 : 0) | (c.driverMesh ? 8 : 0)]);
         if (!c.netSent || elapsed - c.netSent > 3) {
             c.netSent = elapsed;
             d.cs.push([c.nid, c.kind, c.color, c.model || null]);
@@ -13120,6 +13183,8 @@ function netSnap(d) {
         if (!c) continue;
         c.tx = r[1] / 10; c.tz = r[2] / 10; c.th = r[3] / 100; c.tv = r[4] / 10; c.netFl = r[5]; c.netT = elapsed;
         if ((r[5] & 2) && !c.wreck) carWreckVisual(c);
+        if ((r[5] & 8) && !c.driverMesh && !c.wreck) addDriver(c, c.kind === "police" || c.kind === "swat" || c.kind === "fbi");
+        else if (!(r[5] & 8) && c.driverMesh) removeDriver(c);
     }
     if (d.g) for (const id of d.g) { const n = puppets.get(from + ":" + id); if (n) { puppets.delete(from + ":" + id); if (n.alive) removeNpc(n); else n.netGoneAt = elapsed; } }
     if (d.gc) for (const id of d.gc) { const c = puppets.get(from + ":" + id); if (c) { puppets.delete(from + ":" + id); if (c !== vehicle) removeCar(c); } }
@@ -13368,6 +13433,472 @@ function netWorldUpdate(dt) {
 }
 
 // =====================================================================
+// EL AMIGO DORMIDO: aparece dormido en una banqueta o callejón (signo ? en
+// el mapa). Lo despiertas con E y te pide Freddy coins. Si le das, por buena
+// persona te regresa $1,000. Cambia de lugar cada 10 minutos (igual para todos).
+// =====================================================================
+const AMIGO_PIC = {
+    dormido: "personajes/amigo_dormido.jpg", despierto: "personajes/amigo_despierto.jpg",
+    enojado: "personajes/amigo_enojado.jpg", feliz: "personajes/amigo_feliz.jpg"
+};
+const AMIGO_ASK = 500, AMIGO_GIVE = 1000, AMIGO_SLOT = 600000;
+let amigo = null, amigoTalk = null;
+
+function amigoSpots() {
+    // junto a paredes de edificios (con la pared a la espalda), en banquetas y callejones
+    const R = mulberry32(9090), spots = [];
+    const cand = colliders.filter((c) => c.maxY > 7 && c.maxX - c.minX > 8 && c.maxZ - c.minZ > 8 && Math.abs(c.minX) < 540 && Math.abs(c.minZ) < 540);
+    for (let tries = 0; tries < 600 && spots.length < 70; tries++) {
+        const c = cand[Math.floor(R() * cand.length)];
+        if (!c) break;
+        const side = Math.floor(R() * 4), u = 0.2 + R() * 0.6;
+        let x, z, yaw;
+        if (side === 0) { x = c.minX + (c.maxX - c.minX) * u; z = c.maxZ + 0.5; yaw = 0; }
+        else if (side === 1) { x = c.minX + (c.maxX - c.minX) * u; z = c.minZ - 0.5; yaw = Math.PI; }
+        else if (side === 2) { x = c.maxX + 0.5; z = c.minZ + (c.maxZ - c.minZ) * u; yaw = -Math.PI / 2; }
+        else { x = c.minX - 0.5; z = c.minZ + (c.maxZ - c.minZ) * u; yaw = Math.PI / 2; }
+        // mira hacia afuera de la pared: el modelo ve hacia -Z
+        yaw += Math.PI;
+        if (nearCollider(x, z, 0.3) || floorHeight(x, z, 1) > 0.3) continue;
+        if (ROADS.some((r) => Math.abs(x - r) < 6.5 || Math.abs(z - r) < 6.5)) continue;   // no en medio de la calle
+        if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 60)) continue;
+        spots.push({ x, z, yaw });
+    }
+    return spots;
+}
+
+function createAmigo() {
+    const spots = amigoSpots();
+    if (!spots.length) return;
+    const outfit = Object.assign(randomOutfit(), {
+        female: false, top: "shirt", topColor: 0x6a9be0, inner: 0xf2e6cf, bottom: "pants", bottomColor: 0x23262e, denim: false,
+        fit: "normal", skin: 0xf0c6a4, hair: 0x1c130e, hairStyle: "short", facial: "none", beard: false, hat: null, glasses: false,
+        chain: false, build: 1.18, height: 1, shoe: 0x1a1a1a, sole: 0x2a2a2a
+    });
+    const h = buildHuman(outfit);
+    scene.add(h.root);
+    (h.meshes || [h.mesh]).forEach((m) => { if (m) { m.castShadow = true; m.receiveShadow = true; } });
+    // las "Z" de que está dormido
+    const cv = document.createElement("canvas");
+    cv.width = 128; cv.height = 128;
+    const cx = cv.getContext("2d");
+    cx.font = "bold 74px Anton, Impact, sans-serif";
+    cx.fillStyle = "#fff1de"; cx.strokeStyle = "rgba(23,10,38,.8)"; cx.lineWidth = 8;
+    cx.strokeText("z", 20, 100); cx.fillText("z", 20, 100);
+    cx.font = "bold 50px Anton, Impact, sans-serif";
+    cx.strokeText("z", 74, 56); cx.fillText("z", 74, 56);
+    const zzz = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false }));
+    zzz.scale.setScalar(0.7);
+    scene.add(zzz);
+    const icon = { x: 0, z: 0, type: "amigo" };
+    mapIcons.push(icon);
+    amigo = { h, spots, zzz, icon, slot: -1, spot: null, awake: 0, doneSlot: -1, look: 0 };
+    interactables.push({
+        get pos() { return amigo.spot ? amigo.posV : v3(9999, 0, 9999); },
+        r: 2.4,
+        prompt: () => amigo.doneSlot === amigo.slot ? null : "E: despertarlo",
+        use: () => { if (amigo.doneSlot !== amigo.slot) openAmigoTalk(); }
+    });
+    amigo.posV = new THREE.Vector3();
+}
+
+function updateAmigo(dt) {
+    const A = amigo;
+    if (!A) return;
+    const slot = Math.floor(netNow() / AMIGO_SLOT);
+    if (slot !== A.slot) {
+        A.slot = slot;
+        const i = Math.abs(Math.imul(slot ^ 0x2f6b3a, 2654435761)) % A.spots.length;
+        A.spot = A.spots[i];
+        A.posV.set(A.spot.x, 0, A.spot.z);
+        A.icon.x = A.spot.x; A.icon.z = A.spot.z;
+    }
+    const S = A.spot, pp = player.position;
+    const d = Math.hypot(pp.x - S.x, pp.z - S.z);
+    A.h.root.visible = d < 170;
+    if (!A.h.root.visible) { A.zzz.visible = false; return; }
+    A.awake += ((amigoTalk ? 1 : 0) - A.awake) * Math.min(1, dt * 4);
+    const w = A.awake;
+    A.h.root.position.set(S.x, -0.5, S.z);
+    A.h.root.rotation.set(0, S.yaw, 0);
+    // sentado en el piso, recargado en la pared; dormido con la cabeza de lado
+    const breathe = Math.sin(elapsed * 1.6) * 0.03 * (1 - w);
+    const look = w > 0.5 ? THREE.MathUtils.clamp(wrapAngle(Math.atan2(-(pp.x - S.x), -(pp.z - S.z)) - S.yaw), -0.8, 0.8) : 0;
+    A.look += (look - A.look) * Math.min(1, dt * 5);
+    poseHuman(A.h, { sit: 1, t: 0, look: A.look });
+    const B = A.h.bones;
+    addRot(B.shinL, 1.35, 0, 0);
+    addRot(B.shinR, 1.25, 0, 0);
+    addRot(B.thL, -0.1, 0, 0.12);
+    addRot(B.thR, -0.1, 0, -0.12);
+    addRot(B.chest, 0.12 - 0.25 * (1 - w) + breathe, 0, 0);
+    addRot(B.head, -0.55 * (1 - w), 0, 0.35 * (1 - w));
+    addRot(B.upL, 0.35 + w * 0.2, 0, 0.1);
+    addRot(B.foL, 0.9, 0, 0);
+    if (amigoTalk && amigoTalk.stage === "ask") {     // estira la mano pidiendo
+        addRot(B.upR, 1.25, 0, -0.15);
+        addRot(B.foR, 0.25, 0, 0);
+    } else {
+        addRot(B.upR, 0.35 + w * 0.2, 0, -0.1);
+        addRot(B.foR, 0.9, 0, 0);
+    }
+    A.zzz.visible = w < 0.2 && A.doneSlot !== A.slot || (A.doneSlot === A.slot && !amigoTalk);
+    if (A.zzz.visible) {
+        const k = (elapsed * 0.6) % 1;
+        A.zzz.position.set(S.x + Math.sin(S.yaw) * -0.2, 1.25 + k * 0.6, S.z + Math.cos(S.yaw) * -0.2);
+        A.zzz.material.opacity = Math.sin(k * Math.PI);
+    }
+    // tarjeta con la foto cuando te acercas
+    if (!hud.amigoCard) {
+        hud.amigoCard = el("div", "position:absolute;left:50%;bottom:7%;transform:translateX(-50%);display:none;align-items:center;gap:12px;background:rgba(23,10,38,.82);backdrop-filter:blur(6px);padding:8px 14px 8px 8px;border-radius:14px;box-shadow:0 0 0 1px rgba(255,241,222,.16),0 10px 30px rgba(0,0,0,.4);", hud.root);
+        const im = el("img", "width:58px;height:72px;object-fit:cover;border-radius:9px;", hud.amigoCard);
+        im.src = AMIGO_PIC.dormido;
+        el("div", "font-size:14px;font-weight:600;max-width:220px;line-height:1.35;", hud.amigoCard, "Alguien está dormido en la banqueta… se ve que no ha tenido un buen día.");
+    }
+    hud.amigoCard.style.display = d < 6 && !amigoTalk && A.doneSlot !== A.slot && !uiOpen && !vehicle ? "flex" : "none";
+}
+
+function openAmigoTalk() {
+    amigoTalk = { stage: "ask" };
+    openPanel(renderAmigoTalk);
+    tone(520, 0.08, 0.05, "sine"); tone(390, 0.12, 0.05, "sine", 0.1);
+}
+function amigoAnswer(give) {
+    if (!amigoTalk || amigoTalk.stage !== "ask") return;
+    if (give) {
+        if (cash < AMIGO_ASK) return;
+        cash -= AMIGO_ASK;
+        amigoTalk.stage = "feliz";
+        cashSound();
+        setTimeout(() => {
+            cash += AMIGO_GIVE;
+            cashSound();
+            toast("💸 +" + fmt(AMIGO_GIVE) + " · Te devolvió tus Freddy coins y más, por buena persona", 4);
+            saveGame();
+        }, 900);
+    } else {
+        amigoTalk.stage = "enojado";
+        tone(200, 0.25, 0.06, "sawtooth");
+    }
+    amigo.doneSlot = amigo.slot;
+    renderAmigoTalk();
+}
+function amigoKey(k) {
+    if (!amigoTalk) return false;
+    if (amigoTalk.stage === "ask" && k === "1") { amigoAnswer(true); return true; }
+    if (amigoTalk.stage === "ask" && k === "2") { amigoAnswer(false); return true; }
+    if (k === "escape" || (amigoTalk.stage !== "ask" && (k === "e" || k === "enter" || k === " "))) { closePanel(); return true; }
+    return false;
+}
+function renderAmigoTalk() {
+    if (!amigoTalk) return;
+    const p = hud.panel, T = amigoTalk;
+    p.innerHTML = "";
+    p.style.width = "min(560px,94vw)";
+    const row = el("div", "display:flex;gap:18px;align-items:stretch;", p);
+    const pic = el("img", "width:190px;height:238px;object-fit:cover;border-radius:14px;flex:none;box-shadow:0 10px 30px rgba(0,0,0,.45);", row);
+    pic.src = T.stage === "ask" ? AMIGO_PIC.despierto : T.stage === "feliz" ? AMIGO_PIC.feliz : AMIGO_PIC.enojado;
+    const col = el("div", "flex:1;display:flex;flex-direction:column;justify-content:center;min-width:0;", row);
+    const say = (t) => el("div", "position:relative;background:#fff1de;color:#170a26;padding:13px 16px;border-radius:16px 16px 16px 4px;font-size:17px;font-weight:600;line-height:1.4;margin-bottom:14px;", col, t);
+    if (T.stage === "ask") {
+        say("Ey… ¿me regalas unas Freddy coins? Ando bien bajo de lana. 🥺");
+        panelButton(col, "1 · Darle " + fmt(AMIGO_ASK) + " en Freddy coins", cash >= AMIGO_ASK, () => amigoAnswer(true), "#35e0d0").style.marginBottom = "8px";
+        if (cash < AMIGO_ASK) el("div", "font-size:12px;opacity:.65;margin:-4px 0 8px;", col, "No te alcanza: traes " + fmt(cash) + " en efectivo.");
+        panelButton(col, "2 · Rechazar", true, () => amigoAnswer(false), "#ff5c8a");
+    } else if (T.stage === "feliz") {
+        say("¡Gracias, eres buena persona! Toma, te lo regreso con intereses. 😄");
+        el("div", "font-family:Anton,Impact,sans-serif;font-size:34px;color:#3dffb0;margin-bottom:10px;", col, "+" + fmt(AMIGO_GIVE));
+        panelButton(col, "Seguir (E)", true, () => closePanel());
+    } else {
+        say("Órale… qué codo. Ya ni modo. 😒");
+        panelButton(col, "Seguir (E)", true, () => closePanel());
+    }
+}
+
+// =====================================================================
+// EL COBRADOR (secreto): si matas a 60 personas aparece una advertencia,
+// todo se pone rojo y un ser te persigue a ti y a todos los de la sala.
+// Aunque huyas en auto, termina alcanzándote.
+// =====================================================================
+const HORROR_KILLS = 60;
+let killCount = 0, horror = null, horrorWarned = false;
+
+function countKill() {
+    killCount++;
+    if (killCount === HORROR_KILLS - 15 && !horrorWarned) {
+        horrorWarned = true;
+        toast("…algo te está observando", 3);
+        if (actx) noiseHit(actx.currentTime, 1.6, 0.25, "bandpass", 900, 6, undefined, 300);
+    }
+    if (killCount >= HORROR_KILLS && !horror) {
+        netEmit("horror", {});
+        startHorror(true);
+    }
+}
+
+function buildCobrador() {
+    const g = new THREE.Group();
+    const black = new THREE.MeshStandardMaterial({ color: 0x050407, roughness: 0.95 });
+    const rag = new THREE.MeshStandardMaterial({ color: 0x0d0a10, roughness: 1, side: THREE.DoubleSide });
+    const eyeM = new THREE.MeshBasicMaterial({ color: 0xff1a1a });
+    const toothM = new THREE.MeshStandardMaterial({ color: 0xd8d0b8, roughness: 0.6 });
+    const part = (geo, m, x, y, z, sx, sy, sz, rx, rz) => {
+        const me = new THREE.Mesh(geo, m);
+        me.position.set(x, y, z); me.scale.set(sx, sy, sz);
+        if (rx) me.rotation.x = rx; if (rz) me.rotation.z = rz;
+        me.castShadow = true;
+        return me;
+    };
+    const body = new THREE.Group();
+    g.add(body);
+    body.add(part(UNIT_CYL, black, 0, 2.05, 0, 0.32, 1.5, 0.22));                 // torso flaco y largo
+    body.add(part(UNIT_SPH, black, 0, 2.85, 0, 0.42, 0.22, 0.28));                // hombros
+    // capa hecha jirones
+    for (let i = 0; i < 9; i++) {
+        const a = (i / 9) * Math.PI * 2;
+        const strip = part(new THREE.PlaneGeometry(0.34, 1.9), rag, Math.cos(a) * 0.3, 1.75, Math.sin(a) * 0.3, 1, 1, 1);
+        strip.rotation.y = -a + Math.PI / 2;
+        strip.userData.a = a;
+        body.add(strip);
+    }
+    // cabeza alargada con ojos rojos y una sonrisa de dientes
+    const head = new THREE.Group();
+    head.position.set(0, 3.2, 0);
+    body.add(head);
+    head.add(part(UNIT_SPH, black, 0, 0.15, 0, 0.27, 0.42, 0.27));
+    for (const sx of [-1, 1]) {
+        head.add(part(UNIT_SPH, eyeM, sx * 0.1, 0.24, -0.22, 0.055, 0.04, 0.03));
+        const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: flashTexture(), color: 0xff2020, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+        glow.position.set(sx * 0.1, 0.24, -0.26); glow.scale.setScalar(0.35);
+        head.add(glow);
+    }
+    for (let i = 0; i < 11; i++) {
+        const x = (i - 5) * 0.034;
+        head.add(part(new THREE.ConeGeometry(0.018, 0.075, 4), toothM, x, 0.0 + Math.abs(x) * 0.6, -0.235, 1, 1, 1, Math.PI, 0));
+        head.add(part(new THREE.ConeGeometry(0.016, 0.06, 4), toothM, x + 0.017, -0.075 + Math.abs(x) * 0.6, -0.23, 1, 1, 1));
+    }
+    // brazos larguísimos con garras
+    const arms = [];
+    for (const sx of [-1, 1]) {
+        const sh = new THREE.Group();
+        sh.position.set(sx * 0.42, 2.85, 0);
+        body.add(sh);
+        sh.add(part(UNIT_CYL, black, 0, -0.8, 0, 0.07, 1.6, 0.07));
+        const fo = new THREE.Group();
+        fo.position.set(0, -1.6, 0);
+        sh.add(fo);
+        fo.add(part(UNIT_CYL, black, 0, -0.65, 0, 0.055, 1.3, 0.055));
+        for (let f = 0; f < 4; f++) fo.add(part(new THREE.ConeGeometry(0.025, 0.42, 4), black, (f - 1.5) * 0.045, -1.5, 0.02, 1, 1, 1, Math.PI + 0.25, (f - 1.5) * 0.15));
+        arms.push({ sh, fo, sx });
+    }
+    // piernas que casi no tocan el piso
+    const legs = [];
+    for (const sx of [-1, 1]) {
+        const l = new THREE.Group();
+        l.position.set(sx * 0.15, 1.35, 0);
+        body.add(l);
+        l.add(part(UNIT_CYL, black, 0, -0.65, 0, 0.07, 1.3, 0.07));
+        legs.push(l);
+    }
+    const light = new THREE.PointLight(0xff1010, 0, 9, 2);
+    light.position.set(0, 3.2, -0.6);
+    g.add(light);
+    return { g, body, head, arms, legs, light };
+}
+
+// el susto de cuando te alcanza (dibujado por código)
+function scareFace() {
+    const c = document.createElement("canvas");
+    c.width = 800; c.height = 800;
+    const x = c.getContext("2d");
+    x.fillStyle = "#000"; x.fillRect(0, 0, 800, 800);
+    const gr = x.createRadialGradient(400, 380, 40, 400, 400, 420);
+    gr.addColorStop(0, "#1a0508"); gr.addColorStop(1, "#000");
+    x.fillStyle = gr; x.beginPath(); x.ellipse(400, 400, 260, 360, 0, 0, Math.PI * 2); x.fill();
+    for (const ex of [290, 510]) {
+        const eg = x.createRadialGradient(ex, 320, 2, ex, 320, 70);
+        eg.addColorStop(0, "#fff"); eg.addColorStop(0.15, "#ff2a2a"); eg.addColorStop(1, "rgba(255,0,0,0)");
+        x.fillStyle = eg; x.beginPath(); x.arc(ex, 320, 70, 0, Math.PI * 2); x.fill();
+    }
+    x.fillStyle = "#e8dfc8";
+    for (let i = 0; i < 16; i++) {
+        const tx = 210 + i * 24, curve = Math.abs(i - 7.5) * 5;
+        x.beginPath(); x.moveTo(tx, 520 - curve); x.lineTo(tx + 22, 520 - curve); x.lineTo(tx + 11, 600 - curve); x.fill();
+        x.beginPath(); x.moveTo(tx, 660 - curve); x.lineTo(tx + 22, 660 - curve); x.lineTo(tx + 11, 590 - curve); x.fill();
+    }
+    return c.toDataURL();
+}
+
+// música de terror generada: zumbido grave, chirridos y latido del corazón
+function horrorMusic() {
+    if (!actx) return null;
+    const out = actx.createGain();
+    out.gain.value = 0;
+    out.gain.linearRampToValueAtTime(0.5, actx.currentTime + 3);
+    out.connect(aOut());
+    const lp = actx.createBiquadFilter();
+    lp.type = "lowpass"; lp.frequency.value = 180;
+    lp.connect(out);
+    const oscs = [];
+    for (const f of [41, 43.6, 61.7]) {
+        const o = actx.createOscillator();
+        o.type = "sawtooth"; o.frequency.value = f;
+        o.connect(lp); o.start();
+        oscs.push(o);
+    }
+    // tono agudo que desafina despacio
+    const hi = actx.createOscillator(), hg = actx.createGain(), lfo = actx.createOscillator(), lg = actx.createGain();
+    hi.type = "sine"; hi.frequency.value = 1180; hg.gain.value = 0.018;
+    lfo.frequency.value = 0.13; lg.gain.value = 60;
+    lfo.connect(lg); lg.connect(hi.frequency);
+    hi.connect(hg); hg.connect(out);
+    hi.start(); lfo.start();
+    oscs.push(hi, lfo);
+    return { out, oscs, beatT: 0, screechT: 4 };
+}
+function stopHorrorMusic(m) {
+    if (!m || !actx) return;
+    m.out.gain.cancelScheduledValues(actx.currentTime);
+    m.out.gain.setValueAtTime(m.out.gain.value, actx.currentTime);
+    m.out.gain.linearRampToValueAtTime(0, actx.currentTime + 1.5);
+    setTimeout(() => { for (const o of m.oscs) try { o.stop(); } catch (e) { /* ya paró */ } m.out.disconnect(); }, 1700);
+}
+
+function startHorror(mine) {
+    if (horror || dead) return;
+    // la advertencia
+    const ov = el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;background:rgba(40,0,0,.92);z-index:5;pointer-events:none;", hud.root);
+    ov.className = "horror-warn";
+    el("div", "font-family:Anton,Impact,sans-serif;font-size:min(120px,13vw);line-height:1;color:#ff1a1a;letter-spacing:.03em;text-align:center;", ov, "NO DEBISTE");
+    el("div", "font-family:Anton,Impact,sans-serif;font-size:min(120px,13vw);line-height:1;color:#ff1a1a;letter-spacing:.03em;text-align:center;", ov, "HACER ESO");
+    el("div", "font-size:18px;font-weight:700;color:#ffb3b3;margin-top:18px;letter-spacing:.2em;", ov, mine ? "60 PERSONAS" : "ALGUIEN DE TU SALA LO DESPERTÓ");
+    const red = el("div", "position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,rgba(120,0,0,.15) 35%,rgba(90,0,0,.75) 100%);mix-blend-mode:multiply;opacity:0;transition:opacity 2s;", hud.root);
+    if (actx) {
+        // golpe de estática y un chillido
+        noiseHit(actx.currentTime, 1.2, 0.9, "highpass", 600);
+        thump(actx.currentTime, 90, 25, 1.6, 1);
+        const o = actx.createOscillator(), gg = actx.createGain();
+        o.type = "sawtooth"; o.frequency.setValueAtTime(380, actx.currentTime); o.frequency.exponentialRampToValueAtTime(1600, actx.currentTime + 1.2);
+        gg.gain.setValueAtTime(0.12, actx.currentTime); gg.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 1.4);
+        o.connect(gg); gg.connect(aOut()); o.start(); o.stop(actx.currentTime + 1.5);
+    }
+    shake = Math.max(shake, 1.2);
+    const M = buildCobrador();
+    M.g.visible = false;
+    scene.add(M.g);
+    horror = { t: 0, ov, red, M, music: horrorMusic(), spawned: false, x: 0, z: 0, kills: 0, fogC: scene.fog.color.clone(), fogFar: scene.fog.far, caught: false };
+}
+
+function endHorror() {
+    const H = horror;
+    if (!H) return;
+    horror = null;
+    stopHorrorMusic(H.music);
+    if (H.ov.parentNode) H.ov.remove();
+    H.red.style.opacity = 0;
+    setTimeout(() => H.red.remove(), 2100);
+    scene.remove(H.M.g);
+    if (hud.scare) hud.scare.style.display = "none";
+    killCount = 0;
+    horrorWarned = false;
+}
+
+function updateHorror(dt) {
+    const H = horror;
+    if (!H) return;
+    if (dead && !H.caught) { endHorror(); return; }
+    H.t += dt;
+    const T = playerTarget();
+    // la advertencia tiembla y se va; todo se pone rojo
+    if (H.t < 3.2) {
+        H.ov.style.transform = "translate(" + rnd(-8, 8).toFixed(1) + "px," + rnd(-6, 6).toFixed(1) + "px)";
+        H.ov.style.opacity = H.t > 2.6 ? (3.2 - H.t) / 0.6 : (Math.random() < 0.12 ? 0.4 : 1);
+        return;
+    }
+    if (H.ov.parentNode) H.ov.remove();
+    H.red.style.opacity = 1;
+    if (!H.spawned) {
+        H.spawned = true;
+        const a = viewYaw + Math.PI + rnd(-0.6, 0.6);
+        H.x = T.x - Math.sin(a) * -45; H.z = T.z - Math.cos(a) * -45;
+        H.M.g.visible = true;
+        toast("👁 Te encontró. ¡CORRE!", 3);
+    }
+    // te persigue atravesando todo; cada vez más rápido (los autos no lo salvan para siempre)
+    const dx = T.x - H.x, dz = T.z - H.z, d = Math.hypot(dx, dz) || 1;
+    const chase = H.t - 3.2;
+    const sp = inCar() ? Math.min(62, 16 + chase * 1.3) : Math.min(13, 8.5 + chase * 0.08);
+    const step = Math.min(d - 0.6, sp * dt);
+    H.x += dx / d * step; H.z += dz / d * step;
+    if (d > 140) { H.x = T.x - dx / d * 90; H.z = T.z - dz / d * 90; }   // nunca te deja muy lejos
+    const M = H.M;
+    M.g.position.set(H.x, Math.max(0, floorHeight(H.x, H.z, T.y + 1)) + Math.sin(H.t * 2.2) * 0.08, H.z);
+    M.g.rotation.y = Math.atan2(-dx, -dz);
+    // se mueve feo: tirones de cabeza, brazos colgando, parpadeo
+    const ph = H.t * (sp > 14 ? 9 : 6);
+    M.arms.forEach((a, i) => { a.sh.rotation.x = Math.sin(ph + i * Math.PI) * 0.6 - 0.2; a.fo.rotation.x = -0.4 + Math.sin(ph * 0.7 + i) * 0.3; a.sh.rotation.z = a.sx * 0.12; });
+    M.legs.forEach((l, i) => { l.rotation.x = Math.sin(ph + i * Math.PI) * 0.7; });
+    M.head.rotation.z = Math.random() < 0.06 ? rnd(-0.6, 0.6) : M.head.rotation.z * 0.9;
+    M.head.rotation.x = Math.sin(H.t * 1.3) * 0.15;
+    M.body.children.forEach((c) => { if (c.userData.a !== undefined) c.rotation.x = Math.sin(H.t * 4 + c.userData.a * 3) * 0.25; });
+    M.g.visible = !(Math.random() < 0.04);
+    M.light.intensity = 6 + Math.random() * 6;
+    // mata a la gente que se le cruza
+    for (const n of npcs) {
+        if (!n.alive || n.puppet) continue;
+        const p = n.group.position;
+        if (Math.abs(p.x - H.x) < 1.6 && Math.abs(p.z - H.z) < 1.6) {
+            killNpc(n, false, { type: "collapse" });
+            startRagdoll(n, dx / d * 9, 4, dz / d * 9, 1.2);
+            burst(v3(p.x, 1.4, p.z), 0x8a0000, 12, 4, 0.05, 0.6, 1);
+        }
+    }
+    for (const c of cars) if (c !== vehicle && !c.puppet && !c.wreck && Math.hypot(c.x - H.x, c.z - H.z) < 2.6) damageCar(c, 60 * dt * 10);
+    // música: el corazón late más rápido mientras más cerca está
+    const m = H.music;
+    if (m && actx) {
+        m.beatT -= dt;
+        const rate = THREE.MathUtils.clamp(d / 60, 0.28, 1.2);
+        if (m.beatT <= 0) {
+            m.beatT = rate;
+            thump(actx.currentTime, 70, 38, 0.14, 0.7);
+            thump(actx.currentTime + 0.17, 62, 34, 0.16, 0.5);
+        }
+        m.screechT -= dt;
+        if (m.screechT <= 0) {
+            m.screechT = rnd(4, 9);
+            noiseHit(actx.currentTime, rnd(0.6, 1.4), 0.12, "bandpass", rnd(1800, 3600), 12, undefined, rnd(400, 900));
+        }
+    }
+    shake = Math.max(shake, Math.max(0, 0.35 - d / 120));
+    // te alcanzó
+    if (d < 1.9 && !H.caught) {
+        H.caught = true;
+        if (!hud.scare) {
+            hud.scare = el("div", "position:absolute;inset:0;background:#000 center/contain no-repeat;z-index:6;display:none;pointer-events:none;", hud.root);
+            hud.scare.style.backgroundImage = "url(" + scareFace() + ")";
+        }
+        hud.scare.style.display = "block";
+        if (actx) {
+            noiseHit(actx.currentTime, 1.5, 1, "bandpass", 1400, 0.6);
+            const o = actx.createOscillator(), gg = actx.createGain();
+            o.type = "square"; o.frequency.setValueAtTime(900, actx.currentTime); o.frequency.linearRampToValueAtTime(200, actx.currentTime + 1.2);
+            gg.gain.setValueAtTime(0.15, actx.currentTime); gg.gain.linearRampToValueAtTime(0.0001, actx.currentTime + 1.3);
+            o.connect(gg); gg.connect(aOut()); o.start(); o.stop(actx.currentTime + 1.35);
+        }
+        setTimeout(() => {
+            if (hud.scare) hud.scare.style.display = "none";
+            if (vehicle) { const c = vehicle; exitCar(); damageCar(c, 9999); }
+            godModeOff();
+            damagePlayer(9999);
+            if (hud.deathText) hud.deathText.textContent = "El Cobrador te alcanzó. No debiste hacer eso.";
+            endHorror();
+        }, 1100);
+    }
+}
+function godModeOff() { godMode = false; }
+
+// =====================================================================
 // AUTOS 2: cámara en tercera persona, disparar desde el auto,
 // autos que se destruyen y viajar de pasajero con tus amigos
 // =====================================================================
@@ -13422,6 +13953,7 @@ function carExplode(c) {
     c.speed = 0;
     c.mode = "wreck";
     const pos = v3(c.x, 0.9, c.z);
+    removeDriver(c);
     if (!burntMat) burntMat = new THREE.MeshStandardMaterial({ color: 0x1d1b1a, roughness: 0.95, metalness: 0.2 });
     c.mesh.traverse((m) => { if (m.isMesh && m.material !== burntMat) m.material = burntMat; });
     c.siren = null;
@@ -14246,7 +14778,7 @@ const openAtm = () => openPanel(renderAtm);
 function closePanel() {
     uiOpen = false;
     closePhone();
-    if (safePad) { safePad = null; hud.panel.style.width = "min(600px,94vw)"; }
+    if (safePad || amigoTalk) { safePad = null; amigoTalk = null; hud.panel.style.width = "min(600px,94vw)"; }
     hud.panel.style.display = "none";
     lockPointer();
 }
@@ -14435,6 +14967,7 @@ async function startGame(mode, code) {
     createCity();
     worldBuilding = false;
     registerSyncObjects();
+    createAmigo();
     applyShadows(scene);
     mapCanvas = buildMapCanvas();
     buildViewModels();
@@ -15056,6 +15589,8 @@ function animate() {
     }
 
     updateHouses(dt);
+    updateAmigo(dt);
+    updateHorror(dt);
     updateBuyers(dt);
     updateSelfAvatar(dt);
     updateCabaret(dt);
@@ -15087,6 +15622,7 @@ function onKeyPress(k) {
     }
     if (phoneOpen && phoneKey(k)) return;
     if (safePad && safePadKey(k)) return;
+    if (amigoTalk && amigoKey(k)) return;
     if (k === "tab") { showBoard(true); return; }
     if (k === "m" && !uiOpen && !dead) { toggleMap(); return; }
     if (k === "g") { setQuality((quality + 2) % 3); return; }
