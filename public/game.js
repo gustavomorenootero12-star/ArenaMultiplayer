@@ -12793,6 +12793,7 @@ function removeRemote(id) {
 function updateRemote(r, dt) {
     const s = r.s;
     if (!s) return;
+    if (s.lim) { r.h.root.visible = false; if (r.car) { scene.remove(r.car); r.car = null; r.carKey = ""; } r.init = false; return; }   // está en el otro lado
     if (!r.init || Math.hypot(s.x - r.x, s.z - r.z) > 40) { r.x = s.x; r.y = s.y; r.z = s.z; r.yaw = s.yaw; r.init = true; }
     const k = Math.min(1, dt * 10);
     const ox = r.x, oz = r.z;
@@ -12886,7 +12887,8 @@ function handleNetEvent(e) {
         npcMuzzle(f);
         addTracer(f, v3(e.t[0], e.t[1], e.t[2]), 0xffb07a, 320);
         gunSound(e.h ? "rifle" : "cop", f, 0.9);
-    } else if (e.type === "horror") { toast("😱 " + (e.fromName || "Alguien") + " mató a demasiada gente…", 3); startHorror(false);
+    } else if (e.type === "horror") { toast("😱 " + (e.fromName || "Alguien") + " mató a demasiada gente…", 3); startHorror(false, e.ep);
+    } else if (e.type === "limboCaught") { if (limbo) limboCaught();
     } else if (e.type === "pvp") { onPvpHit(e);
     } else if (e.type === "pvpKill") {
         if (e.by === myId) { hitMarker(true); toast("💀 Derribaste a " + (e.fromName || "un jugador"), 3); }
@@ -12950,6 +12952,7 @@ function netWS(k, v) { if (netOn && socket) socket.emit("ws", { k, v }); }
 function regSync(key, pos, get, set) { syncObjs.set(key, { get, set, pos, last: undefined }); }
 function syncBaseline() { for (const o of syncObjs.values()) o.last = JSON.stringify(o.get()); }
 function applyWS(k, v) {
+    if (k[0] === "L") { (window.__worldLimbo = window.__worldLimbo || {})[k] = v; limboWS(k, v); return; }
     const o = syncObjs.get(k);
     if (!o || v === null || v === undefined) return;
     try { o.set(v); } catch (e) { /* ignorar */ }
@@ -13665,8 +13668,9 @@ function countKill() {
         if (actx) noiseHit(actx.currentTime, 1.6, 0.25, "bandpass", 900, 6, undefined, 300);
     }
     if (killCount >= HORROR_KILLS && !horror) {
-        netEmit("horror", {});
-        startHorror(true);
+        const ep = Date.now();
+        netEmit("horror", { ep });
+        startHorror(true, ep);
     }
 }
 
@@ -13793,8 +13797,8 @@ function stopHorrorMusic(m) {
     setTimeout(() => { for (const o of m.oscs) try { o.stop(); } catch (e) { /* ya paró */ } m.out.disconnect(); }, 1700);
 }
 
-function startHorror(mine) {
-    if (horror || dead) return;
+function startHorror(mine, ep) {
+    if (horror || dead || limbo) return;
     // la advertencia
     const ov = el("div", "position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;background:rgba(40,0,0,.92);z-index:5;pointer-events:none;", hud.root);
     ov.className = "horror-warn";
@@ -13821,7 +13825,7 @@ function startHorror(mine) {
     const M = buildCobrador();
     M.g.visible = false;
     scene.add(M.g);
-    horror = { t: 0, ov, red, M, music: horrorMusic(), spawned: false, x: 0, z: 0, kills: 0, fogC: scene.fog.color.clone(), fogFar: scene.fog.far, caught: false };
+    horror = { ep: ep || Date.now(), t: 0, ov, red, M, music: horrorMusic(), spawned: false, x: 0, z: 0, kills: 0, fogC: scene.fog.color.clone(), fogFar: scene.fog.far, caught: false };
 }
 
 function endHorror() {
@@ -13926,8 +13930,9 @@ function updateHorror(dt) {
         }
         setTimeout(() => {
             // no te mata: te lleva al otro lado
-            enterLimbo();
+            const ep = H.ep;
             endHorror();
+            enterLimbo(ep);
         }, 1300);
     }
 }
@@ -13935,205 +13940,455 @@ function godModeOff() { godMode = false; }
 
 // =====================================================================
 // EL OTRO LADO: si El Cobrador te atrapa no te mueres… despiertas aquí.
-// Pasillos oscuros que nunca se acaban, luces rojas que parpadean, susurros
-// y su cara que aparece y desaparece. No hay salida: solo reiniciando el juego.
+// Un laberinto oscuro de pasillos. Para salir hay que encontrar 3 fusibles,
+// ponerlos en la caja eléctrica y cruzar la puerta de SALIDA.
+// Tienes linterna (F). Su cara solo se mueve cuando NADIE la está viendo:
+// si le quitan la vista de encima, viene por ustedes.
+// En multijugador todos los atrapados aparecen en el mismo lugar.
 // =====================================================================
-let limbo = null;
-const LIMBO_TILE = 48, LIMBO_CELL = 8;
-const LIMBO_TEXTS = ["¿Por qué lo hiciste?", "Aquí no hay policías.", "Nadie va a venir por ti.", "60.", "Sigue caminando.",
-    "Ya no hay salida.", "Te está viendo.", "Ellos también tenían familia.", "No mires atrás.", "Shhh…"];
+let limbo = null, limboEp = 0;
+const LC = 8, LN = 12, LT = LC * LN;     // laberinto de 12 x 12 cuartos de 8 m
+const LIMBO_START = { x: 4, z: 4 };
+const LIMBO_TEXTS = ["¿Por qué lo hiciste?", "Nadie va a venir por ti.", "60.", "No mires atrás.", "Te está viendo.", "Ellos también tenían familia.", "Shhh…"];
+let limboMaze = null;
 
-function enterLimbo() {
+// laberinto igual para todos (con algunos atajos para que no sea tan cerrado)
+function buildLimboMaze() {
+    if (limboMaze) return limboMaze;
+    const R = mulberry32(666);
+    const right = [], down = [];   // pared a la derecha / abajo de cada cuarto
+    for (let i = 0; i < LN; i++) { right.push(new Array(LN).fill(true)); down.push(new Array(LN).fill(true)); }
+    const seen = new Set(), stack = [[0, 0]];
+    seen.add("0,0");
+    while (stack.length) {
+        const [i, j] = stack[stack.length - 1];
+        const nb = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([a, b]) => [i + a, j + b]).filter(([a, b]) => a >= 0 && b >= 0 && a < LN && b < LN && !seen.has(a + "," + b));
+        if (!nb.length) { stack.pop(); continue; }
+        const [a, b] = nb[Math.floor(R() * nb.length)];
+        if (a > i) right[i][j] = false; else if (a < i) right[a][b] = false;
+        else if (b > j) down[i][j] = false; else down[a][b] = false;
+        seen.add(a + "," + b);
+        stack.push([a, b]);
+    }
+    for (let i = 0; i < LN; i++) for (let j = 0; j < LN; j++) {
+        if (R() < 0.22) right[i][j] = false;
+        if (R() < 0.22) down[i][j] = false;
+    }
+    const walls = [], t = 0.25;
+    for (let i = 0; i < LN; i++) for (let j = 0; j < LN; j++) {
+        const x = i * LC, z = j * LC;
+        if (right[i][j] && i < LN - 1) walls.push([x + LC - t, x + LC + t, z, z + LC]);
+        if (down[i][j] && j < LN - 1) walls.push([x, x + LC, z + LC - t, z + LC + t]);
+    }
+    walls.push([-t, LT + t, -t * 2, 0], [-t, LT + t, LT, LT + t * 2], [-t * 2, 0, 0, LT], [LT, LT + t * 2, 0, LT]);
+    limboMaze = { walls };
+    return limboMaze;
+}
+
+function limboBlocked(x, z, r) {
+    r = r === undefined ? 0.4 : r;
+    for (const w of limboMaze.walls) if (x + r > w[0] && x - r < w[1] && z + r > w[2] && z - r < w[3]) return true;
+    return false;
+}
+function limboLOS(ax, az, bx, bz) {
+    const n = Math.ceil(Math.hypot(bx - ax, bz - az) / 1.5);
+    for (let i = 1; i < n; i++) { const t = i / n; if (limboBlocked(ax + (bx - ax) * t, az + (bz - az) * t, 0.05)) return false; }
+    return true;
+}
+
+// dónde están los fusibles, la caja eléctrica y la puerta (cambia en cada ocasión)
+function limboLayout(ep) {
+    const R = mulberry32(ep % 2147483647);
+    const cell = (i, j) => ({ x: i * LC + 4, z: j * LC + 4 });
+    const used = new Set(["0,0"]);
+    const pickFar = (min) => {
+        for (let k = 0; k < 200; k++) {
+            const i = Math.floor(R() * LN), j = Math.floor(R() * LN);
+            if (i + j < min || used.has(i + "," + j)) continue;
+            used.add(i + "," + j);
+            return cell(i, j);
+        }
+        return cell(LN - 1, Math.floor(R() * LN));
+    };
+    const fuses = [pickFar(5), pickFar(5), pickFar(5)].map((p) => ({ x: p.x + (R() - 0.5) * 3, z: p.z + (R() - 0.5) * 3, s: 0, by: "" }));
+    const panel = pickFar(4);
+    const door = { x: LT - 0.6, z: (Math.floor(R() * (LN - 2)) + 1) * LC + 4 };
+    return { fuses, panel, door };
+}
+
+function limboKey(k) {
+    const L = limbo;
+    if (!L) return;
+    if (k === "f") { L.flashOn = !L.flashOn; mechClick(2600, 0.15); }
+    else if (k === "e") {
+        const near = (p, r) => Math.hypot(p.x - L.x, p.z - L.z) < r;
+        for (let i = 0; i < 3; i++) {
+            const f = L.lay.fuses[i];
+            if (f.s === 0 && near(f, 1.8)) { limboSetFuse(i, 1, myId || "yo"); limboSay("Tienes un fusible", 1.5, true); tone(880, 0.1, 0.05, "sine"); return; }
+        }
+        if (near(L.lay.panel, 2.2)) {
+            let n = 0;
+            for (let i = 0; i < 3; i++) if (L.lay.fuses[i].s === 1 && L.lay.fuses[i].by === (myId || "yo")) { limboSetFuse(i, 2, ""); n++; }
+            if (n) { mechClick(1200, 0.35); mechClick(1800, 0.3, 0.15); limboSay("Pusiste " + n + " fusible" + (n > 1 ? "s" : ""), 2, true); }
+            else if (limboInserted() < 3) limboSay("Faltan fusibles (" + limboInserted() + "/3)", 2, true);
+            return;
+        }
+        if (near(L.lay.door, 2.4)) {
+            if (limboInserted() >= 3) exitLimbo();
+            else { limboSay("La puerta no tiene corriente…", 2, true); tone(150, 0.3, 0.06, "square"); }
+        }
+    }
+}
+const limboInserted = () => limbo ? limbo.lay.fuses.filter((f) => f.s === 2).length : 0;
+function limboSetFuse(i, s, by) {
+    const f = limbo.lay.fuses[i];
+    f.s = s; f.by = by;
+    netWS("L" + limboEp + "f" + i, { s, by });
+}
+// lo que llega de los demás (o del servidor al entrar)
+function limboWS(k, v) {
+    if (!limbo || !k.startsWith("L" + limboEp + "f")) return;
+    const i = +k.slice(("L" + limboEp + "f").length);
+    const f = limbo.lay.fuses[i];
+    if (!f || !v) return;
+    const was = limboInserted();
+    f.s = v.s; f.by = v.by;
+    if (limboInserted() >= 3 && was < 3) limboSay("¡Se prendió la luz de SALIDA!", 3, true);
+}
+
+function enterLimbo(ep) {
     if (limbo) return;
+    limboEp = ep || limboEp || Date.now();
     if (vehicle) exitCar();
     closePanel();
     holster();
+    buildLimboMaze();
     const S = new THREE.Scene();
-    S.background = new THREE.Color(0x050102);
-    S.fog = new THREE.Fog(0x0b0203, 2, 30);
-    S.add(new THREE.HemisphereLight(0xb04030, 0x200808, 1.1));
-    const lamp = new THREE.PointLight(0xff5a40, 40, 18, 1.4);
+    S.background = new THREE.Color(0x030001);
+    S.fog = new THREE.Fog(0x050102, 2, 26);
+    const hemi2 = new THREE.HemisphereLight(0x8a2a20, 0x100404, 0.55);
+    S.add(hemi2);
+    const lamp = new THREE.PointLight(0xff4a35, 10, 10, 1.6);
     S.add(lamp);
-    // pasillos: cuadros de 8 m con paredes al azar (el mismo patrón se repite para siempre)
-    const R = mulberry32(666), walls = [];
-    const n = LIMBO_TILE / LIMBO_CELL;
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-        const x = i * LIMBO_CELL, z = j * LIMBO_CELL;
-        if (R() < 0.45) walls.push([x, x + LIMBO_CELL, z - 0.2, z + 0.2]);
-        if (R() < 0.45) walls.push([x - 0.2, x + 0.2, z, z + LIMBO_CELL]);
-        if (R() < 0.15) walls.push([x + 3, x + 5, z + 3, z + 5]);   // columna
-    }
+    // linterna (sale de tu cámara)
+    const flash = new THREE.SpotLight(0xfff1d8, 16, 34, 0.48, 0.65, 0.9);
+    S.add(flash, flash.target);
     const wallM = new THREE.MeshStandardMaterial({ color: 0x7a5444, roughness: 0.92 });
-    const wim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 3.4, 1), wallM, walls.length * 9);
-    const lightM = new THREE.MeshBasicMaterial({ color: 0xff5040 });
-    const lim = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.6, 0.35), lightM, n * n * 9);
+    const W = limboMaze.walls;
+    const wim = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 3.4, 1), wallM, W.length);
     const o = new THREE.Object3D();
-    let k = 0, kl = 0;
-    for (let tx = -1; tx <= 1; tx++) for (let tz = -1; tz <= 1; tz++) {
-        const ox = tx * LIMBO_TILE, oz = tz * LIMBO_TILE;
-        for (const w of walls) {
-            o.position.set(ox + (w[0] + w[1]) / 2, 1.7, oz + (w[2] + w[3]) / 2);
-            o.scale.set(w[1] - w[0], 1, w[3] - w[2]);
-            o.rotation.set(0, 0, 0);
-            o.updateMatrix();
-            wim.setMatrixAt(k++, o.matrix);
-        }
-        for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-            o.position.set(ox + i * LIMBO_CELL + 4, 3.38, oz + j * LIMBO_CELL + 4);
-            o.rotation.set(Math.PI / 2, 0, 0);
-            o.scale.set(1, 1, 1);
-            o.updateMatrix();
-            lim.setMatrixAt(kl++, o.matrix);
-        }
+    W.forEach((w, i) => {
+        o.position.set((w[0] + w[1]) / 2, 1.7, (w[2] + w[3]) / 2);
+        o.scale.set(w[1] - w[0], 1, w[3] - w[2]);
+        o.updateMatrix();
+        wim.setMatrixAt(i, o.matrix);
+    });
+    const lightM = new THREE.MeshBasicMaterial({ color: 0xff5040 });
+    const lim = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.6, 0.35), lightM, LN * LN);
+    for (let i = 0; i < LN; i++) for (let j = 0; j < LN; j++) {
+        o.position.set(i * LC + 4, 3.38, j * LC + 4); o.rotation.set(Math.PI / 2, 0, 0); o.scale.set(1, 1, 1); o.updateMatrix();
+        lim.setMatrixAt(i * LN + j, o.matrix);
     }
     S.add(wim, lim);
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x1a110e, roughness: 0.35, metalness: 0.2 }));
-    floor.rotation.x = -Math.PI / 2;
-    S.add(floor);
-    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshStandardMaterial({ color: 0x140d0b, roughness: 1 }));
-    ceil.rotation.x = Math.PI / 2;
-    ceil.position.y = 3.4;
-    S.add(ceil);
-    // su cara, que aparece a lo lejos
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(LT + 4, LT + 4), new THREE.MeshStandardMaterial({ color: 0x2a1a15, roughness: 0.4, metalness: 0.15 }));
+    floor.rotation.x = -Math.PI / 2; floor.position.set(LT / 2, 0, LT / 2);
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(LT + 4, LT + 4), new THREE.MeshStandardMaterial({ color: 0x1a110e, roughness: 1 }));
+    ceil.rotation.x = Math.PI / 2; ceil.position.set(LT / 2, 3.4, LT / 2);
+    S.add(floor, ceil);
+    // fusibles, caja eléctrica y puerta
+    const lay = limboLayout(limboEp);
+    const glowTex = flashTexture();
+    const fuseMeshes = lay.fuses.map((f) => {
+        const g = new THREE.Group();
+        g.add(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.32, 10), new THREE.MeshStandardMaterial({ color: 0xffd23f, emissive: 0xffaa00, emissiveIntensity: 1.4 })));
+        for (const y of [-0.17, 0.17]) { const c = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.05, 10), mat(0xb8bcc4, { metalness: 0.8 })); c.position.y = y; g.add(c); }
+        const gl = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffb020, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+        gl.scale.setScalar(1.1); g.add(gl);
+        g.position.set(f.x, 0.5, f.z);
+        g.rotation.z = Math.PI / 2;
+        S.add(g);
+        return g;
+    });
+    const sideOf = (p) => {   // pega el objeto a la pared más cercana del cuarto
+        const ci = Math.floor(p.x / LC), cj = Math.floor(p.z / LC);
+        return { x: ci * LC + 4, z: cj * LC + LC - 0.45 };
+    };
+    lay.panel = sideOf(lay.panel);
+    const panel = new THREE.Group();
+    panel.add(new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.4, 0.25), mat(0x5c6066, { metalness: 0.6, roughness: 0.5 })));
+    const leds = [];
+    for (let i = 0; i < 3; i++) {
+        const l = new THREE.Mesh(new THREE.SphereGeometry(0.06, 8, 6), new THREE.MeshBasicMaterial({ color: 0xff2020 }));
+        l.position.set(-0.3 + i * 0.3, 0.35, -0.14); panel.add(l); leds.push(l);
+    }
+    const ps = makeSign("FUSIBLES", 0x2a2d31, 1.0); ps.position.set(0, 0.85, -0.13); ps.rotation.y = Math.PI; panel.add(ps);
+    panel.position.set(lay.panel.x, 1.4, lay.panel.z);
+    S.add(panel);
+    const door = new THREE.Group();
+    door.add(new THREE.Mesh(new THREE.BoxGeometry(0.2, 2.6, 2.0), mat(0x2b2f35, { metalness: 0.5 })));
+    const doorLight = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.35, 1.1), new THREE.MeshBasicMaterial({ color: 0x401010 }));
+    doorLight.position.set(-0.12, 1.6, 0);
+    door.add(doorLight);
+    const ds = makeSign("SALIDA", 0x0c3a1a, 1.2); ds.position.set(-0.13, 1.6, 0); ds.rotation.y = -Math.PI / 2; door.add(ds);
+    door.position.set(lay.door.x, 1.3, lay.door.z);
+    S.add(door);
+    const doorGlow = new THREE.PointLight(0x30ff60, 0, 9, 1.5);
+    doorGlow.position.set(lay.door.x - 1, 2, lay.door.z);
+    S.add(doorGlow);
+    // su cara
     const faceTex = new THREE.TextureLoader().load("personajes/cobrador_cara.png");
     faceTex.colorSpace = THREE.SRGBColorSpace;
-    const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: faceTex, transparent: true, depthWrite: false, fog: false, color: 0xffb0b0 }));
-    face.scale.set(1.1, 1.37, 1);
+    const face = new THREE.Sprite(new THREE.SpriteMaterial({ map: faceTex, transparent: true, depthWrite: false, color: 0xffc0c0 }));
+    face.scale.set(1.15, 1.43, 1);
     face.visible = false;
     S.add(face);
-    // pantalla: sin HUD, solo textos que aparecen y se van
+    // pantalla: sin el HUD normal; solo el objetivo, avisos y textos que dan miedo
     hud.root.style.display = "none";
-    const ov = el("div", "position:fixed;inset:0;z-index:1001;pointer-events:none;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 40%,rgba(0,0,0,.85) 100%);", document.body);
-    const txt = el("div", "font-family:Anton,Impact,sans-serif;font-size:min(64px,8vw);color:#c41a1a;letter-spacing:.04em;text-align:center;opacity:0;transition:opacity 1.6s;text-shadow:0 0 30px rgba(255,0,0,.4);max-width:86vw;", ov);
-    const flash = el("div", "position:fixed;inset:0;z-index:1002;pointer-events:none;background:#000;opacity:1;transition:opacity 3s;", document.body);
-    setTimeout(() => { flash.style.opacity = 0; }, 400);
+    const ov = el("div", "position:fixed;inset:0;z-index:1001;pointer-events:none;font-family:'DM Sans',Arial,sans-serif;color:#fff1de;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 45%,rgba(0,0,0,.8) 100%);", document.body);
+    const txt = el("div", "position:absolute;left:50%;top:40%;transform:translate(-50%,-50%);font-family:Anton,Impact,sans-serif;font-size:min(58px,7.5vw);color:#c41a1a;letter-spacing:.03em;text-align:center;opacity:0;transition:opacity 1.2s;text-shadow:0 0 30px rgba(255,0,0,.4);max-width:86vw;line-height:1.1;", ov);
+    const obj = el("div", "position:absolute;left:18px;top:16px;font-size:15px;font-weight:700;line-height:1.6;text-shadow:0 2px 6px #000;", ov);
+    const prompt = el("div", "position:absolute;left:50%;bottom:16%;transform:translateX(-50%);font-size:17px;font-weight:700;background:rgba(0,0,0,.55);padding:8px 16px;border-radius:10px;display:none;", ov);
+    const scare = el("div", "position:absolute;inset:0;background:#000 url(personajes/cobrador_susto.jpg) center/cover no-repeat;display:none;", ov);
+    scare.className = "horror-scare";
+    const black = el("div", "position:fixed;inset:0;z-index:1002;pointer-events:none;background:#000;opacity:1;transition:opacity 3s;", document.body);
+    setTimeout(() => { black.style.opacity = 0; }, 400);
     const music = horrorMusic();
-    if (music) music.out.gain.linearRampToValueAtTime(0.28, actx.currentTime + 4);
+    if (music) music.out.gain.linearRampToValueAtTime(0.22, actx.currentTime + 4);
     limbo = {
-        S, lamp, walls, face, ov, txt, flash, music, lightM, t: 0, x: 4, z: 4, vy: 0,
-        nextText: 4, textOff: 0, nextFace: rnd(10, 18), faceT: 0, stareT: 0, nextNoise: 3, nextStep: rnd(8, 14), steps: 0, blackT: 0, hinted: false
+        S, lamp, flash, lightM, face, ov, txt, obj, prompt, scare, black, music, lay, fuseMeshes, leds, doorLight, doorGlow,
+        t: 0, x: LIMBO_START.x + rnd(-1.5, 1.5), z: LIMBO_START.z + rnd(-1.5, 1.5), flashOn: true, textOff: 0, nextText: 30,
+        mon: { x: LT - 12, z: LT - 12, tx: LT - 12, tz: LT - 12 }, see: false, stareT: 0, nextNoise: 3, blackT: 0, caughtT: 0, sendT: 0, inLimbo: new Set()
     };
-    yaw = 0; pitch = 0;
+    yaw = Math.PI * 0.75; pitch = 0;
+    // lo que ya hicieron los demás en esta ocasión (si llegaste tarde)
+    if (netOn && window.__worldLimbo) for (const k in window.__worldLimbo) limboWS(k, window.__worldLimbo[k]);
+    setTimeout(() => limboSay(netOn && remotes.size ? "Busquen 3 fusibles. Unos vigilen su cara con la linterna mientras otros buscan." : "Encuentra 3 fusibles y la puerta de SALIDA. No le quites la vista de encima.", 6), 2500);
 }
 
-function limboBlocked(x, z) {
-    const r = 0.4;
-    const lx = ((x % LIMBO_TILE) + LIMBO_TILE) % LIMBO_TILE, lz = ((z % LIMBO_TILE) + LIMBO_TILE) % LIMBO_TILE;
-    for (const w of limbo.walls) for (const ox of [-LIMBO_TILE, 0, LIMBO_TILE]) for (const oz of [-LIMBO_TILE, 0, LIMBO_TILE]) {
-        if (lx + r > w[0] + ox && lx - r < w[1] + ox && lz + r > w[2] + oz && lz - r < w[3] + oz) return true;
-    }
-    return false;
-}
-
-function limboSay(t, sec) {
+function limboSay(t, sec, small) {
     const L = limbo;
     L.txt.textContent = t;
+    L.txt.style.fontSize = small ? "min(30px,5vw)" : "min(58px,7.5vw)";
+    L.txt.style.color = small ? "#fff1de" : "#c41a1a";
     L.txt.style.opacity = 1;
     L.textOff = L.t + (sec || 3.5);
+}
+
+// jugadores que también están aquí (en esta misma ocasión)
+function limboPlayers() {
+    const list = [{ id: myId || "yo", x: limbo.x, z: limbo.z, me: true }];
+    for (const r of remotes.values()) if (r.s && r.s.lim === limboEp) list.push({ id: r.id, x: r.lx, z: r.lz, r });
+    return list;
+}
+
+function limboCaught() {
+    const L = limbo;
+    if (L.caughtT > 0) return;
+    L.caughtT = 1.4;
+    L.scare.style.display = "block";
+    if (actx) {
+        noiseHit(actx.currentTime, 1.2, 1, "bandpass", 1400, 0.6);
+        const os = actx.createOscillator(), g = actx.createGain();
+        os.type = "square"; os.frequency.setValueAtTime(900, actx.currentTime); os.frequency.linearRampToValueAtTime(200, actx.currentTime + 1.1);
+        g.gain.setValueAtTime(0.15, actx.currentTime); g.gain.linearRampToValueAtTime(0.0001, actx.currentTime + 1.2);
+        os.connect(g); g.connect(aOut()); os.start(); os.stop(actx.currentTime + 1.25);
+    }
+    // se te caen los fusibles que llevabas (regresan a donde estaban)
+    for (let i = 0; i < 3; i++) if (L.lay.fuses[i].s === 1 && L.lay.fuses[i].by === (myId || "yo")) limboSetFuse(i, 0, "");
+    setTimeout(() => {
+        if (!limbo) return;
+        L.scare.style.display = "none";
+        L.x = LIMBO_START.x + rnd(-1.5, 1.5); L.z = LIMBO_START.z + rnd(-1.5, 1.5);
+        L.black.style.transition = "none"; L.black.style.opacity = 1;
+        setTimeout(() => { L.black.style.transition = "opacity 2.5s"; L.black.style.opacity = 0; }, 50);
+        limboSay("Te regresó al principio.", 3);
+    }, 1100);
+}
+
+function exitLimbo() {
+    const L = limbo;
+    if (!L) return;
+    limbo = null;
+    stopHorrorMusic(L.music);
+    L.ov.remove();
+    L.black.style.transition = "opacity 2.5s";
+    L.black.style.opacity = 1;
+    setTimeout(() => { L.black.style.opacity = 0; setTimeout(() => L.black.remove(), 2600); }, 300);
+    for (const r of remotes.values()) { if (r.h.root.parent !== scene) scene.add(r.h.root); r.init = false; }
+    hud.root.style.display = "block";
+    clearWanted(true);
+    player.position.set(HOSPITAL_SPAWN.x, 0, HOSPITAL_SPAWN.z);
+    velocityY = 0;
+    killCount = 0;
+    toast("Escapaste… por ahora.", 5);
+    if (netOn) netEmit("limboOut", {});
 }
 
 function updateLimbo(dt) {
     const L = limbo;
     L.t += dt;
-    // caminar (más lento que en la ciudad: aquí todo pesa)
     const fx = -Math.sin(yaw), fz = -Math.cos(yaw), rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    if (L.caughtT > 0) L.caughtT -= dt;
+    // caminar
     let mx = 0, mz = 0;
-    if (keys["w"]) { mx += fx; mz += fz; }
-    if (keys["s"]) { mx -= fx; mz -= fz; }
-    if (keys["d"]) { mx += rx; mz += rz; }
-    if (keys["a"]) { mx -= rx; mz -= rz; }
-    const ml = Math.hypot(mx, mz);
-    const moving = ml > 0;
+    if (L.caughtT <= 0) {
+        if (keys["w"]) { mx += fx; mz += fz; }
+        if (keys["s"]) { mx -= fx; mz -= fz; }
+        if (keys["d"]) { mx += rx; mz += rz; }
+        if (keys["a"]) { mx -= rx; mz -= rz; }
+    }
+    const ml = Math.hypot(mx, mz), moving = ml > 0;
     if (moving) {
-        const sp = (keys["shift"] ? 4.2 : 2.6) * dt / ml;
+        const sp = (keys["shift"] ? 4.4 : 2.7) * dt / ml;
         if (!limboBlocked(L.x + mx * sp, L.z)) L.x += mx * sp;
         if (!limboBlocked(L.x, L.z + mz * sp)) L.z += mz * sp;
         L.stepT = (L.stepT || 0) - dt;
-        if (L.stepT <= 0 && actx) { L.stepT = keys["shift"] ? 0.36 : 0.55; noiseHit(actx.currentTime, 0.07, 0.12, "lowpass", 500); }
+        if (L.stepT <= 0 && actx) { L.stepT = keys["shift"] ? 0.34 : 0.52; noiseHit(actx.currentTime, 0.07, 0.12, "lowpass", 500); }
     }
-    // se repite para siempre: al salir de un cuadro grande regresas al mismo lugar (sin que se note)
-    if (L.x > LIMBO_TILE) L.x -= LIMBO_TILE; else if (L.x < 0) L.x += LIMBO_TILE;
-    if (L.z > LIMBO_TILE) L.z -= LIMBO_TILE; else if (L.z < 0) L.z += LIMBO_TILE;
     const bob = moving ? Math.sin(L.t * (keys["shift"] ? 11 : 7)) * 0.04 : 0;
     camera.position.set(L.x, 1.65 + bob, L.z);
     camera.rotation.order = "YXZ";
     camera.rotation.set(pitch, yaw, Math.sin(L.t * 0.4) * 0.015);
+    if (shake > 0) { camera.position.x += rnd(-1, 1) * shake * 0.05; camera.position.y += rnd(-1, 1) * shake * 0.05; shake = Math.max(0, shake - dt); }
     camera.updateMatrixWorld();
-    L.lamp.position.set(L.x, 3.1, L.z);
-    // luces que parpadean y a veces se apagan todas
+    L.lamp.position.set(L.x, 3.0, L.z);
+    // linterna: tiembla y falla cuando él está cerca
+    const md = Math.hypot(L.mon.x - L.x, L.mon.z - L.z);
+    const fail = md < 9 && Math.random() < 0.12;
+    camera.getWorldDirection(_aim);
+    L.flash.position.copy(camera.position).addScaledVector(_aim, 0.2);
+    L.flash.position.y -= 0.15;
+    L.flash.target.position.copy(camera.position).addScaledVector(_aim, 10);
+    L.flash.target.updateMatrixWorld();
+    L.flash.intensity = L.flashOn && !fail ? 16 : 0;
     L.blackT -= dt;
-    const flick = Math.random() < 0.04 ? 0.2 : 1;
-    const on = L.blackT > 0 ? 0.03 : flick;
-    L.lamp.intensity = 40 * on;
-    L.lightM.color.setRGB(1 * on, 0.3 * on, 0.25 * on);
-    // textos
-    if (L.t > L.textOff && L.txt.style.opacity !== "0") L.txt.style.opacity = 0;
-    if (L.t > L.nextText) {
-        L.nextText = L.t + rnd(9, 16);
-        limboSay(LIMBO_TEXTS[Math.floor(Math.random() * LIMBO_TEXTS.length)]);
-    }
-    if (!L.hinted && L.t > 70) {
-        L.hinted = true;
-        L.nextText = L.t + 14;
-        limboSay("La única forma de salir es despertar… (reinicia el juego)", 7);
-    }
-    // su cara aparece al fondo del pasillo; si la miras mucho, grita y desaparece
-    if (L.t > L.nextFace && !L.face.visible) {
-        const a = yaw + rnd(-0.5, 0.5), dist = rnd(9, 16);
-        const px = L.x - Math.sin(a) * dist, pz = L.z - Math.cos(a) * dist;
-        if (!limboBlocked(px, pz)) {
-            L.face.position.set(px, 1.7, pz);
-            L.face.visible = true;
-            L.faceT = rnd(2.5, 5);
-            L.stareT = 0;
-            if (actx) noiseHit(actx.currentTime, 1.4, 0.2, "bandpass", 700, 8, undefined, 250);
-        }
-        L.nextFace = L.t + rnd(12, 22);
-    }
-    if (L.face.visible) {
-        L.faceT -= dt;
-        const dx = L.face.position.x - L.x, dz = L.face.position.z - L.z, d = Math.hypot(dx, dz);
-        const look = (dx * fx + dz * fz) / (d || 1);
-        if (look > 0.93) L.stareT += dt;
-        // se acerca cuando no lo ves
-        if (look < 0.5) { L.face.position.x -= dx / d * dt * 3; L.face.position.z -= dz / d * dt * 3; }
-        L.face.material.opacity = 0.6 + Math.random() * 0.4;
-        if (L.stareT > 1.4 || d < 2) {
-            L.face.visible = false;
-            L.blackT = 0.6;
-            shake = 0.4;
-            if (actx) {
-                noiseHit(actx.currentTime, 0.8, 0.8, "bandpass", 1300, 0.8);
-                const os = actx.createOscillator(), g = actx.createGain();
-                os.type = "sawtooth"; os.frequency.setValueAtTime(700, actx.currentTime); os.frequency.exponentialRampToValueAtTime(180, actx.currentTime + 0.7);
-                g.gain.setValueAtTime(0.12, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + 0.8);
-                os.connect(g); g.connect(aOut()); os.start(); os.stop(actx.currentTime + 0.85);
+    const on = L.blackT > 0 ? 0.05 : (Math.random() < 0.04 ? 0.25 : 1);
+    L.lamp.intensity = 10 * on;
+    L.lightM.color.setRGB(0.9 * on, 0.25 * on, 0.2 * on);
+    // fusibles, caja y puerta
+    const ins = limboInserted();
+    L.lay.fuses.forEach((f, i) => {
+        const m = L.fuseMeshes[i];
+        m.visible = f.s === 0;
+        m.rotation.y += dt * 1.5;
+        m.position.y = 0.5 + Math.sin(L.t * 2 + i) * 0.06;
+    });
+    L.leds.forEach((l, i) => l.material.color.setHex(i < ins ? 0x30ff60 : 0xff2020));
+    const open = ins >= 3;
+    L.doorLight.material.color.setHex(open ? 0x30ff60 : 0x401010);
+    L.doorGlow.intensity = open ? 8 + Math.sin(L.t * 4) * 2 : 0;
+    const mine = L.lay.fuses.filter((f) => f.s === 1 && f.by === (myId || "yo")).length;
+    const others = L.lay.fuses.filter((f) => f.s === 1 && f.by !== (myId || "yo")).length;
+    const team = limboPlayers().length;
+    L.obj.innerHTML = "Fusibles en la caja: <b>" + ins + "/3</b>" + (mine ? " · Llevas " + mine : "") + (others ? " · Tu banda lleva " + others : "") +
+        "<br>" + (open ? "<span style='color:#3dffb0'>La puerta de SALIDA tiene corriente</span>" : "Busca la caja de FUSIBLES y la puerta de SALIDA") +
+        "<br><span style='opacity:.7;font-weight:600'>F linterna (" + (L.flashOn ? "prendida" : "apagada") + ") · E agarrar/usar" + (team > 1 ? " · " + team + " atrapados aquí" : "") + "</span>";
+    let pr = "";
+    const near = (p, r) => Math.hypot(p.x - L.x, p.z - L.z) < r;
+    if (L.lay.fuses.some((f) => f.s === 0 && near(f, 1.8))) pr = "E: agarrar el fusible";
+    else if (near(L.lay.panel, 2.2)) pr = mine ? "E: poner tus fusibles" : "Caja de fusibles (" + ins + "/3)";
+    else if (near(L.lay.door, 2.4)) pr = open ? "E: SALIR" : "La puerta no tiene corriente";
+    L.prompt.style.display = pr ? "block" : "none";
+    if (pr) L.prompt.textContent = pr;
+    // los demás jugadores atrapados aquí
+    netLimboSync(dt);
+    // ¿quién mueve la cara? el de id más chico entre los que están aquí
+    const players = limboPlayers();
+    const owner = players.map((p) => p.id).sort()[0] === (myId || "yo");
+    // ¿la estás viendo? (con la linterna o muy cerca, y sin paredes en medio)
+    const M = L.mon;
+    const dx = M.x - L.x, dz = M.z - L.z, d = Math.hypot(dx, dz) || 1;
+    const dot = (dx * _aim.x + dz * _aim.z) / d;
+    L.see = L.t > 4 && dot > 0.82 && limboLOS(L.x, L.z, M.x, M.z) && ((L.flashOn && d < 26) || d < 7);
+    if (owner) {
+        const watched = L.see || players.some((p) => p.r && p.r.s.see);
+        if (L.t > 20 && !watched) {
+            // va por el más cercano, atravesando paredes
+            let tgt = null, best = 1e9;
+            for (const p of players) { const dd = Math.hypot(p.x - M.x, p.z - M.z); if (dd < best) { best = dd; tgt = p; } }
+            if (tgt) {
+                const sp = 3.6 + Math.min(1.4, (L.t - 20) / 120);
+                M.x += (tgt.x - M.x) / (best || 1) * sp * dt;
+                M.z += (tgt.z - M.z) / (best || 1) * sp * dt;
+                if (best < 1.2) {
+                    if (tgt.me) limboCaught(); else netTo(tgt.id, "limboCaught", {});
+                    // reaparece lejos de todos
+                    for (let k = 0; k < 30; k++) {
+                        const nx = rnd(4, LT - 4), nz = rnd(4, LT - 4);
+                        if (players.every((p) => Math.hypot(p.x - nx, p.z - nz) > 35)) { M.x = nx; M.z = nz; break; }
+                    }
+                }
             }
-        } else if (L.faceT <= 0) L.face.visible = false;
+        }
+        M.tx = M.x; M.tz = M.z;
+    } else {
+        M.x += (M.tx - M.x) * Math.min(1, dt * 8);
+        M.z += (M.tz - M.z) * Math.min(1, dt * 8);
     }
-    // ruidos: golpes lejanos y pasos que te siguen (pero no hay nadie)
+    const F = L.face;
+    F.visible = L.t > 12 && !(Math.random() < 0.03);
+    F.position.set(M.x + (Math.random() - 0.5) * 0.04, 1.75, M.z);
+    F.material.rotation = L.see ? (Math.random() < 0.08 ? rnd(-0.3, 0.3) : F.material.rotation * 0.9) : 0;
+    if (L.see) {
+        L.stareT += dt;
+        if (L.stareT > 0.2 && L.stareT < 0.3 && actx) noiseHit(actx.currentTime, 0.9, 0.18, "bandpass", 900, 7, undefined, 300);
+    } else L.stareT = 0;
+    // textos y ruidos
+    if (L.t > L.textOff && L.txt.style.opacity !== "0") L.txt.style.opacity = 0;
+    if (L.t > L.nextText) { L.nextText = L.t + rnd(25, 40); limboSay(LIMBO_TEXTS[Math.floor(Math.random() * LIMBO_TEXTS.length)]); }
     L.nextNoise -= dt;
     if (L.nextNoise <= 0 && actx) {
-        L.nextNoise = rnd(5, 11);
+        L.nextNoise = rnd(6, 12);
         const kind = Math.random();
         if (kind < 0.4) for (let i = 0; i < 3; i++) thump(actx.currentTime + i * 0.28, 90, 40, 0.18, 0.25);
         else if (kind < 0.7) noiseHit(actx.currentTime, 1.8, 0.1, "bandpass", rnd(1500, 2800), 14, undefined, rnd(500, 900));
-        else { L.blackT = rnd(1, 2.5); thump(actx.currentTime, 50, 30, 0.4, 0.4); }
+        else { L.blackT = rnd(1, 2.2); thump(actx.currentTime, 50, 30, 0.4, 0.4); }
     }
-    L.nextStep -= dt;
-    if (L.nextStep <= 0 && actx) {
-        if (!moving) for (let i = 0; i < 4; i++) {
-            const t0 = actx.currentTime + i * 0.5;
-            let dest = aOut();
-            if (actx.createStereoPanner) { const p = actx.createStereoPanner(); p.pan.value = rnd(-0.6, 0.6); p.connect(aOut()); dest = p; }
-            noiseHit(t0, 0.08, 0.06 + i * 0.03, "lowpass", 600, 0, dest);
+    // latido cuando está cerca
+    if (L.music && actx) {
+        L.music.beatT -= dt;
+        if (md < 20 && L.music.beatT <= 0) {
+            L.music.beatT = THREE.MathUtils.clamp(md / 18, 0.3, 1.1);
+            thump(actx.currentTime, 70, 38, 0.14, 0.6);
+            thump(actx.currentTime + 0.17, 62, 34, 0.16, 0.45);
         }
-        L.nextStep = rnd(10, 18);
     }
-    if (shake > 0) { camera.position.x += rnd(-1, 1) * shake * 0.05; camera.position.y += rnd(-1, 1) * shake * 0.05; shake = Math.max(0, shake - dt); camera.updateMatrixWorld(); }
     renderer.setRenderTarget(null);
     renderer.clear();
     renderer.render(L.S, camera);
+}
+
+// en el otro lado también ves a tus amigos atrapados (y ellos a ti)
+function netLimboSync(dt) {
+    const L = limbo;
+    if (!netOn || !socket) return;
+    L.sendT -= dt;
+    if (L.sendT <= 0) {
+        L.sendT = 1 / 12;
+        socket.volatile.emit("state", {
+            x: +L.x.toFixed(2), y: 0, z: +L.z.toFixed(2), yaw: +yaw.toFixed(3), eq: null, dead: false, pu: 0, veh: null, ride: null,
+            money: Math.round(cash + bank), w: 0, emp: Math.round(empireValue()), lim: limboEp, see: L.see ? 1 : 0,
+            mon: [+L.mon.x.toFixed(2), +L.mon.z.toFixed(2)]
+        });
+    }
+    const players = [myId, ...[...remotes.values()].filter((r) => r.s && r.s.lim === limboEp).map((r) => r.id)].sort();
+    for (const r of remotes.values()) {
+        const s = r.s;
+        if (!s || s.lim !== limboEp) { if (r.h.root.parent === L.S) { L.S.remove(r.h.root); r.h.root.visible = false; } continue; }
+        if (r.h.root.parent !== L.S) { L.S.add(r.h.root); r.lx = s.x; r.lz = s.z; }
+        const k = Math.min(1, dt * 10), ox = r.lx, oz = r.lz;
+        r.lx += (s.x - r.lx) * k; r.lz += (s.z - r.lz) * k;
+        r.yaw += wrapAngle(s.yaw - r.yaw) * k;
+        const sp = Math.hypot(r.lx - ox, r.lz - oz) / Math.max(dt, 0.001);
+        r.h.root.visible = true;
+        r.h.root.position.set(r.lx, 0, r.lz);
+        r.h.root.rotation.set(0, r.yaw, 0);
+        r.phase = (r.phase || 0) + dt * (sp > 0.5 ? (sp > 3.6 ? 11 : 6.5) : 0);
+        poseHuman(r.h, { phase: r.phase, move: sp > 0.5 ? 1 : 0, run: sp > 3.6, aim: 0, t: elapsed });
+        r.gun.visible = false;
+        // la cara la mueve el de id más chico
+        if (r.id === players[0] && s.mon) { L.mon.tx = s.mon[0]; L.mon.tz = s.mon[1]; }
+    }
 }
 
 // =====================================================================
@@ -15856,7 +16111,8 @@ function renderFrame() {
 // CONTROLES
 // =====================================================================
 function onKeyPress(k) {
-    if (!gameStarted || limbo) return;
+    if (!gameStarted) return;
+    if (limbo) { limboKey(k); return; }
     if (hackGame) { if (k === " ") hackPress(); return; }
     if (k === "p" && !mapOpen && !dead) {
         if (uiOpen) closePanel(); else openPhone("home");
