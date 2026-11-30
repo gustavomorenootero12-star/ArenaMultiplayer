@@ -470,7 +470,9 @@ function boxGeo(x, y, z) {
     return g;
 }
 
-const glassMat = new THREE.MeshStandardMaterial({ color: 0x9ed7e8, roughness: 0.15, transparent: true, opacity: 0.55 });
+const glassMat = new THREE.MeshStandardMaterial({ color: 0xbfe4ee, roughness: 0.06, metalness: 0.2, transparent: true, opacity: 0.26, depthWrite: false });
+// vidrio de los aparadores: casi transparente y con reflejos
+const shopGlassMat = new THREE.MeshStandardMaterial({ color: 0xd6eef4, roughness: 0.04, metalness: 0.35, transparent: true, opacity: 0.16, depthWrite: false, envMapIntensity: 1.6 });
 const gemGeo = new THREE.IcosahedronGeometry(0.12, 0);
 const sparkGeo = new THREE.SphereGeometry(0.12, 6, 5);
 
@@ -4021,8 +4023,15 @@ function createShop(spec) {
     box(-(w / 2 - t / 2), h / 2, 0, t, h, d, wallMat, true, h);
     box((w / 2 - t / 2), h / 2, 0, t, h, d, wallMat, true, h);
     box(0, h / 2, -(d / 2 - t / 2), w - 2 * t, h, t, wallMat, true, h);
-    box(-segC, h / 2, d / 2 - t / 2, segW, h, t, wallMat, true, h);
-    box(segC, h / 2, d / 2 - t / 2, segW, h, t, wallMat, true, h);
+    // frente: con ventanas de verdad (se ve el interior de la tienda) si hay espacio
+    const hasWin = segW > 2.5;
+    for (const sx of [-segC, segC]) {
+        if (!hasWin) { box(sx, h / 2, d / 2 - t / 2, segW, h, t, wallMat, true, h); continue; }
+        box(sx, 0.65, d / 2 - t / 2, segW, 1.3, t, wallMat, true, h);                 // abajo (el choque cubre toda la altura)
+        box(sx, (3.5 + h) / 2, d / 2 - t / 2, segW, h - 3.5, t, wallMat, false);     // arriba
+        for (const k of [-1, 1]) box(sx + k * (segW / 2 - 0.3), 2.4, d / 2 - t / 2, 0.6, 2.2, t, wallMat, false);   // a los lados
+        box(sx, 1.33, d / 2 + 0.02, segW - 1.1, 0.07, t + 0.12, mat(0xe9e6df), false); // repisa
+    }
     box(0, (4.4 + h) / 2, d / 2 - t / 2, DW, h - 4.4, t, wallMat, false);       // dintel
     box(0, 0.06, 0, w - 2 * t, 0.1, d - 2 * t, interiorMat(type === "jewel" ? "marble" : (type === "guns" ? "woodDark" : (brand ? brand.floor : "tiles"))), false);
     void floorColors;
@@ -4067,9 +4076,11 @@ function createShop(spec) {
         box(w / 2 + 0.04, sy, 0, 0.1, sh, d - 0.4, mS, false);
     }
 
-    if (segW > 2.5) {
-        box(-segC, 2.4, d / 2 + 0.04, segW - 1.2, 2.2, 0.08, glassMat, false);
-        box(segC, 2.4, d / 2 + 0.04, segW - 1.2, 2.2, 0.08, glassMat, false);
+    if (hasWin) {
+        for (const sx of [-segC, segC]) {
+            box(sx, 2.4, d / 2 - t / 2, segW - 1.2, 2.2, 0.05, shopGlassMat, false);
+            box(sx, 2.4, d / 2 - t / 2 + 0.06, 0.06, 2.2, 0.08, mat(0x9aa0a6, { metalness: 0.7, roughness: 0.3 }), false);   // parteluz
+        }
     }
     // ----- fachada distinta en cada tienda y letras 3D del local -----
     const fv = (vi + (type === "super" ? 1 : type === "gas" ? 2 : type === "jewel" ? 3 : 0)) % 4;
@@ -4135,10 +4146,10 @@ function createShop(spec) {
     } else if (type === "24h") {     // letreros de neón en las ventanas
         if (segW > 2.5) {
             const ab = neonTextPlane(vi % 2 ? "Abierto 24 h" : "Abierto", vi % 2 ? "#ff3d6e" : "#3dffb0", Math.min(segW - 1.4, 3.4));
-            ab.position.set(-segC, 2.7, d / 2 + 0.1);
+            ab.position.set(-segC, 2.7, d / 2 - t / 2 - 0.08);
             g.add(ab);
             const cup = neonIcon(vi % 3 ? "cup" : "beer", "#ffb547", 1.6, 1.6);
-            cup.position.set(segC, 2.6, d / 2 + 0.1);
+            cup.position.set(segC, 2.6, d / 2 - t / 2 - 0.08);
             g.add(cup);
         }
     } else if (type === "gas") {     // poste con los precios
@@ -4171,7 +4182,14 @@ function createShop(spec) {
         box(-ix, hi / 2, 0, 0.04, hi, idd, lin, false);
         box(ix, hi / 2, 0, 0.04, hi, idd, lin, false);
         box(0, hi / 2, -iz, iw, hi, 0.04, lin, false);
-        if (fseg > 0.3) for (const s of [-1, 1]) box(s * (DW / 2 + fseg / 2), hi / 2, iz, fseg, hi, 0.04, lin, false);
+        if (fseg > 0.3) for (const s of [-1, 1]) {
+            const cx = s * (DW / 2 + fseg / 2);
+            if (!hasWin) { box(cx, hi / 2, iz, fseg, hi, 0.04, lin, false); continue; }
+            // por dentro también se deja el hueco de la ventana
+            box(cx, 0.65, iz, fseg, 1.3, 0.04, lin, false);
+            box(cx, (3.5 + hi) / 2, iz, fseg, hi - 3.5, 0.04, lin, false);
+            for (const k of [-1, 1]) box(cx + k * (fseg / 2 - 0.3), 2.4, iz, 0.6, 2.2, 0.04, lin, false);
+        }
         // lambrín (parte baja de la pared)
         const wh = type === "jewel" ? 1.0 : 1.15;
         box(-ix + 0.04, wh / 2, 0, 0.05, wh, idd - 0.1, wain, false);
@@ -5548,9 +5566,10 @@ function updatePlayerCar(dt) {
 // =====================================================================
 // CIUDAD
 // =====================================================================
-function addTree(x, z) {
+// palm = true: palmera (solo en la playa). Si no, árbol de hojas (ciudad y barrio)
+function addTree(x, z, palm) {
     if (inFootprint(x, z, 3) || nearCollider(x, z, 2.5)) return false;
-    treeSpots.push({ x, z, s: crnd(0.85, 1.3) });
+    treeSpots.push({ x, z, s: crnd(0.85, 1.3), palm: !!palm });
     addCollider(x - 0.6, x + 0.6, z - 0.6, z + 0.6, 6);
     return true;
 }
@@ -5582,6 +5601,111 @@ const palmReady = (async () => {
     }
 })();
 
+// ---------- ÁRBOLES DE HOJAS (en la ciudad; las palmeras solo van en la playa) ----------
+// Tres formas: frondoso (como un laurel), redondo (como un ficus) y alto. Copas hechas de
+// varios racimos redondeados con sombra por abajo; algunos florean (flamboyán y jacaranda).
+let leafyGeos = null;
+function makeLeafyTree(seed, kind) {
+    const R = mulberry32(seed);
+    const jit = (g, amt) => {
+        // racimo un poco irregular y con normales suaves (se ve esponjoso)
+        const P = g.attributes.position, N = g.attributes.normal, v = new THREE.Vector3();
+        for (let i = 0; i < P.count; i++) {
+            v.fromBufferAttribute(P, i);
+            const n = Math.sin(v.x * 4.1 + seed) * Math.cos(v.y * 3.7 - seed * 0.3) * Math.sin(v.z * 4.3 + seed * 0.7);
+            const k = 1 + n * amt;
+            P.setXYZ(i, v.x * k, v.y * k * 0.86, v.z * k);
+            v.normalize();
+            N.setXYZ(i, v.x, v.y, v.z);
+        }
+        return g;
+    };
+    const leaf = [], wood = [];
+    const H = kind === 2 ? 4.4 : kind === 1 ? 2.6 : 3.2;
+    const bark = 0x5b4636;
+    wood.push(P(new THREE.CylinderGeometry(0.17, 0.3, H, 7), bark, 0, H / 2, 0, (R() - 0.5) * 0.08, 0, (R() - 0.5) * 0.08, 1, 1, 1));
+    const clumps = [];
+    if (kind === 0) {          // frondoso y ancho
+        clumps.push([0, H + 1.2, 0, 2.1]);
+        for (let i = 0; i < 5; i++) { const a = i / 5 * Math.PI * 2 + R(); clumps.push([Math.cos(a) * 1.9, H + 0.5 + R() * 0.9, Math.sin(a) * 1.9, 1.35 + R() * 0.35]); }
+    } else if (kind === 1) {   // redondo
+        clumps.push([0, H + 1.5, 0, 2.2]);
+        for (let i = 0; i < 4; i++) { const a = i / 4 * Math.PI * 2 + R(); clumps.push([Math.cos(a) * 1.3, H + 1.1 + R() * 0.9, Math.sin(a) * 1.3, 1.4 + R() * 0.3]); }
+        clumps.push([0, H + 2.9, 0, 1.3]);
+    } else {                    // alto y angosto
+        for (let i = 0; i < 5; i++) clumps.push([(R() - 0.5) * 0.9, H + 0.4 + i * 1.05, (R() - 0.5) * 0.9, 1.35 - i * 0.14]);
+    }
+    for (const [x, y, z, r] of clumps) {
+        // rama hacia cada racimo
+        if (Math.hypot(x, z) > 0.5) {
+            const len = Math.hypot(x, y - H * 0.75, z);
+            const br = new THREE.CylinderGeometry(0.06, 0.12, len, 5);
+            br.translate(0, len / 2, 0);
+            const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(x, y - H * 0.75, z).normalize());
+            const e = new THREE.Euler().setFromQuaternion(q);
+            wood.push(P(br, bark, 0, H * 0.75, 0, e.x, e.y, e.z, 1, 1, 1));
+        }
+        leaf.push(P(jit(new THREE.IcosahedronGeometry(1, 1), 0.16), 0xffffff, x, y, z, 0, R() * 6.28, 0, r, r, r));
+    }
+    const lg = mergeParts(leaf);
+    // sombra suave: más oscuro abajo y hacia adentro de la copa
+    const Pp = lg.attributes.position, C = lg.attributes.color, N = lg.attributes.normal;
+    let ymin = 1e9, ymax = -1e9;
+    for (let i = 0; i < Pp.count; i++) { ymin = Math.min(ymin, Pp.getY(i)); ymax = Math.max(ymax, Pp.getY(i)); }
+    for (let i = 0; i < Pp.count; i++) {
+        const t = (Pp.getY(i) - ymin) / Math.max(0.01, ymax - ymin);
+        const up = N.getY(i) * 0.5 + 0.5;
+        const k = 0.45 + 0.4 * t + 0.2 * up;
+        C.setXYZ(i, k, k, k);
+    }
+    return { leaf: lg, wood: mergeParts(wood) };
+}
+function buildLeafyTrees(rnds) {
+    if (!leafyGeos) {
+        leafyGeos = [makeLeafyTree(11, 0), makeLeafyTree(23, 1), makeLeafyTree(37, 2), makeLeafyTree(51, 0), makeLeafyTree(64, 1)];
+        leafyGeos.leafMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0 });
+    }
+    const groups = new Map();
+    treeSpots.forEach((tr, i) => {
+        if (tr.palm) return;
+        const k = Math.abs(Math.round(tr.x * 7 + tr.z * 13)) % leafyGeos.length;
+        const sx = Math.floor(tr.x / 160), sz = Math.floor(tr.z / 160);
+        const key = k + "|" + sx + "|" + sz;
+        if (!groups.has(key)) groups.set(key, { k, cx: (sx + 0.5) * 160, cz: (sz + 0.5) * 160, list: [] });
+        groups.get(key).list.push(i);
+    });
+    const o = new THREE.Object3D(), col = new THREE.Color();
+    for (const gr of groups.values()) {
+        const G = leafyGeos[gr.k];
+        const leaves = new THREE.InstancedMesh(G.leaf, leafyGeos.leafMat, gr.list.length);
+        const wood = new THREE.InstancedMesh(G.wood, vcMat, gr.list.length);
+        gr.list.forEach((i, j) => {
+            const tr = treeSpots[i], r = rnds[i];
+            o.position.set(tr.x - gr.cx, 0, tr.z - gr.cz);
+            o.rotation.set(0, r.rot, 0);
+            o.scale.setScalar(0.8 + (tr.s - 0.85) * 0.7);
+            o.updateMatrix();
+            leaves.setMatrixAt(j, o.matrix);
+            wood.setMatrixAt(j, o.matrix);
+            // la mayoría verdes; algunos con flores naranjas (flamboyán) o moradas (jacaranda)
+            const f = (Math.abs(Math.round(tr.x * 3 + tr.z * 5)) % 100) / 100;
+            if (f < 0.1) col.setHSL(0.03 + r.b[0][0] * 0.03, 0.78, 0.5);
+            else if (f < 0.16) col.setHSL(0.74 + r.b[0][0] * 0.03, 0.5, 0.62);
+            else col.setHSL(r.hue - 0.01, 0.48 + r.b[1][2] * 0.12, r.light + 0.06);
+            leaves.setColorAt(j, col);
+        });
+        for (const m of [leaves, wood]) {
+            m.position.set(gr.cx, 0, gr.cz);
+            m.castShadow = true;
+            m.receiveShadow = true;
+            m.computeBoundingSphere();
+            m.updateMatrixWorld(true);
+            scene.add(m);
+            cullables.push(m);
+        }
+    }
+}
+
 function buildTrees() {
     const n = treeSpots.length;
     if (!n) return;
@@ -5593,10 +5717,12 @@ function buildTrees() {
     });
     const o = new THREE.Object3D();
     const col = new THREE.Color();
+    buildLeafyTrees(rnds);
     if (PALMS) {
         // agrupadas por tipo y por sector de 160 m (así solo se dibujan las cercanas)
         const groups = new Map();
         treeSpots.forEach((tr, i) => {
+            if (!tr.palm) return;
             const k = Math.abs(Math.round(tr.x * 13 + tr.z * 7)) % PALMS.length;
             const sx = Math.floor(tr.x / 160), sz = Math.floor(tr.z / 160);
             const key = k + "|" + sx + "|" + sz;
@@ -5627,12 +5753,19 @@ function buildTrees() {
         }
         return;
     }
+    const palmSpots = treeSpots.filter((t) => t.palm);
+    if (!palmSpots.length) return;
     const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28, 0.45, 4, 7), mat(0x6e4b2e), n);
     const leafGeo = new THREE.IcosahedronGeometry(1, 1);
     const leafMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
     const blobs = [[0, 5.3, 0, 2.5], [1.1, 4.4, 0.5, 1.7], [-0.9, 4.8, -0.6, 1.9]];
     const leaves = blobs.map(() => new THREE.InstancedMesh(leafGeo, leafMat, n));
     treeSpots.forEach((tr, i) => {
+        if (!tr.palm) {
+            o.position.set(0, -200, 0); o.scale.setScalar(0.0001); o.updateMatrix();
+            trunk.setMatrixAt(i, o.matrix); leaves.forEach((l) => l.setMatrixAt(i, o.matrix));
+            return;
+        }
         const r = rnds[i], rot = r.rot;
         o.rotation.set(0, rot, 0);
         o.scale.set(tr.s, tr.s, tr.s);
@@ -10528,22 +10661,22 @@ function addShopDoorAndBackRoom(ctx) {
             const S = shop.safe;
             if (S.taken) return "La caja fuerte está vacía";
             if (S.open) return "Mantén E: sacar el dinero de la caja fuerte (" + fmt(S.cash) + ")";
-            if (!S.known) return "🔐 Caja fuerte con clave · Apúntale al cajero para que te la diga";
-            return "Mantén E: abrir la caja fuerte (clave " + S.code + ")";
+            if (S.lockUntil && elapsed < S.lockUntil) return "🔒 Teclado bloqueado " + Math.ceil(S.lockUntil - elapsed) + " s";
+            return "E: escribir la clave de la caja fuerte" + (S.known ? " (te dijeron: " + S.code + ")" : " · apúntale al cajero para que te la diga");
+        },
+        use: () => {
+            const S = shop.safe;
+            if (S.taken || S.open) return;
+            if (S.lockUntil && elapsed < S.lockUntil) return;
+            startRob(shop);
+            openSafePad(shop);
         },
         hold: (dt) => {
             const S = shop.safe;
             if (S.taken) return;
+            if (!S.open) return;
             startRob(shop);
-            if (!S.open) {
-                if (!S.known) return;
-                S.crack += dt / 3.2;
-                S.dial.rotation.y += dt * 9 * Math.sin(elapsed * 3);
-                handAction("dial");
-                showHold("Girando la perilla: " + S.code.split("").join(" - "), S.crack);
-                if (elapsed % 0.4 < dt) tone(1800, 0.03, 0.03, "square");
-                if (S.crack >= 1) { S.open = true; tone(500, 0.2, 0.08, "triangle"); toast("¡Caja fuerte abierta!", 2); }
-            } else {
+            {
                 S.take += dt / 2.6;
                 handAction("grab");
                 showHold("Sacando los fajos…", S.take);
@@ -10633,6 +10766,71 @@ function addShopDoorAndBackRoom(ctx) {
     // cajas de mercancía para que el cuarto no se vea vacío
     for (let i = 0; i < 3; i++) box(xi + sg * 0.6, 0.3 + i * 0.55, zb + 0.6 + (i % 2) * 0.1, 0.8, 0.55, 0.8, mat(0xb08a5a), false);
     shop.backRoom = { minx: Math.min(xo, xi), maxx: Math.max(xo, xi), door: bdoor };
+}
+
+// ---------- TECLADO DE LA CAJA FUERTE: tú escribes la clave ----------
+let safePad = null;    // { shop, entry, flash }
+function openSafePad(shop) {
+    safePad = { shop, entry: "", msg: "", msgCol: "" };
+    openPanel(renderSafePad);
+    mechClick(2200, 0.12);
+}
+function safeBeep(d) { tone(700 + d * 90, 0.07, 0.05, "square"); }
+function safePadKey(k) {
+    if (!safePad) return false;
+    const S = safePad.shop.safe;
+    if (/^[0-9]$/.test(k)) {
+        if (safePad.entry.length < 4) { safePad.entry += k; safeBeep(+k); safePad.msg = ""; }
+        if (safePad.entry.length === 4) setTimeout(() => safePadKey("enter"), 260);
+    } else if (k === "backspace") { safePad.entry = safePad.entry.slice(0, -1); tickSound(); }
+    else if (k === "enter") {
+        if (safePad.entry.length < 4) return true;
+        if (safePad.entry === S.code) {
+            safePad.msg = "ABIERTA"; safePad.msgCol = "#3dffb0";
+            tone(1200, 0.08, 0.06, "sine"); tone(1600, 0.16, 0.06, "sine", 0.08);
+            mechClick(900, 0.35, 0.25, 0.06); mechClick(500, 0.3, 0.45, 0.08);
+            S.open = true; S.known = true;
+            renderSafePad();
+            setTimeout(() => { if (safePad) { closePanel(); toast("🔓 ¡Caja fuerte abierta! Mantén E para sacar el dinero", 3); } }, 650);
+            return true;
+        }
+        S.fails = (S.fails || 0) + 1;
+        safePad.entry = "";
+        tone(180, 0.35, 0.08, "sawtooth");
+        if (S.fails >= 3) {
+            S.fails = 0;
+            S.lockUntil = elapsed + 12;
+            const shop = safePad.shop;
+            closePanel();
+            if (shop.alarmPanel && shop.alarmPanel.off) toast("🔒 Clave incorrecta 3 veces: el teclado se bloqueó 12 s (la alarma está apagada)", 3.5);
+            else startShopAlarm(shop, "🚨 Clave incorrecta 3 veces: ¡sonó la alarma de la caja fuerte!");
+            return true;
+        }
+        safePad.msg = "ERROR · " + (3 - S.fails) + " intento" + (3 - S.fails === 1 ? "" : "s"); safePad.msgCol = "#ff5c8a";
+    } else if (k === "escape") { closePanel(); return true; }
+    else return false;
+    renderSafePad();
+    return true;
+}
+function renderSafePad() {
+    if (!safePad) return;
+    const p = hud.panel, S = safePad.shop.safe;
+    p.innerHTML = "";
+    p.style.width = "min(330px,94vw)";
+    panelTitle(p, "Caja fuerte", "#ffb547");
+    el("div", "font-size:13px;opacity:.75;margin-bottom:12px;", p, S.known ? "El cajero te dijo la clave: " + S.code : "No sabes la clave. Apúntale al cajero para que te la diga… o adivina (3 intentos).");
+    const scr = el("div", "font-family:'Courier New',monospace;font-size:" + (safePad.msg ? "22px;letter-spacing:.08em;line-height:44px" : "38px;letter-spacing:.35em") + ";text-align:center;padding:12px 0 12px .35em;border-radius:10px;background:#0b1410;color:" + (safePad.msg ? safePad.msgCol : "#3dffb0") + ";box-shadow:inset 0 2px 10px rgba(0,0,0,.7);margin-bottom:12px;text-shadow:0 0 10px currentColor;", p);
+    scr.textContent = safePad.msg || (safePad.entry.padEnd(4, "_").split("").map((c) => c === "_" ? "_" : "•").join(""));
+    const grid = el("div", "display:grid;grid-template-columns:repeat(3,1fr);gap:8px;", p);
+    const keyBtn = (label, k, col) => {
+        const b = el("button", "padding:14px 0;border-radius:12px;border:none;cursor:pointer;font:700 22px 'DM Sans',sans-serif;background:" + (col || "rgba(255,241,222,.1)") + ";color:" + (col ? "#170a26" : "#fff1de") + ";box-shadow:inset 0 -3px 0 rgba(0,0,0,.25);", grid, label);
+        b.addEventListener("click", () => safePadKey(k));
+    };
+    for (const d of ["1", "2", "3", "4", "5", "6", "7", "8", "9"]) keyBtn(d, d);
+    keyBtn("⌫", "backspace", "#ffb547");
+    keyBtn("0", "0");
+    keyBtn("OK", "enter", "#35e0d0");
+    el("div", "font-size:12px;opacity:.6;margin-top:10px;text-align:center;", p, "También puedes usar los números del teclado · Esc para salir");
 }
 
 let _cashStackGeo = null;
@@ -14048,6 +14246,7 @@ const openAtm = () => openPanel(renderAtm);
 function closePanel() {
     uiOpen = false;
     closePhone();
+    if (safePad) { safePad = null; hud.panel.style.width = "min(600px,94vw)"; }
     hud.panel.style.display = "none";
     lockPointer();
 }
@@ -14715,7 +14914,7 @@ function createBeach() {
         for (let u = -SHORE + 12; u < SHORE - 12; u += 9 + R() * 9) {
             const v = W1 + 3 + R() * 14;
             const [x, z] = along(s, horiz, u, v);
-            addTree(x, z);
+            addTree(x, z, true);
         }
     }
     // sombrillas y camastros instanciados (muchos, una sola llamada)
@@ -14887,6 +15086,7 @@ function onKeyPress(k) {
         return;
     }
     if (phoneOpen && phoneKey(k)) return;
+    if (safePad && safePadKey(k)) return;
     if (k === "tab") { showBoard(true); return; }
     if (k === "m" && !uiOpen && !dead) { toggleMap(); return; }
     if (k === "g") { setQuality((quality + 2) % 3); return; }
@@ -14928,7 +15128,7 @@ function onKeyPress(k) {
 window.addEventListener("keydown", (event) => {
     const tag = document.activeElement && document.activeElement.tagName;
     if ((tag === "INPUT" || tag === "TEXTAREA") && event.key !== "Escape") return;
-    if (event.key === " " || event.key === "Tab" || (phoneOpen && /^Arrow|Backspace/.test(event.key))) event.preventDefault();
+    if (event.key === " " || event.key === "Tab" || ((phoneOpen || safePad) && /^Arrow|Backspace|Enter/.test(event.key))) event.preventDefault();
     const k = event.key.toLowerCase();
     if (!event.repeat) onKeyPress(k);
     if (!mapOpen) keys[k] = true;
