@@ -1,40 +1,67 @@
-
 <!DOCTYPE html>
 <html lang="es">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Arena Multiplayer</title>
+    <title>Costa Neón</title>
     <link rel="stylesheet" href="style.css">
+    <!-- para cargar los modelos .glb (GLTFLoader) desde la misma versión de Three.js -->
+    <script type="importmap">
+    {
+        "imports": {
+            "three": "https://unpkg.com/three@0.180.0/build/three.module.js",
+            "three/addons/": "https://unpkg.com/three@0.180.0/examples/jsm/"
+        }
+    }
+    </script>
 </head>
 
 <body>
 
     <main id="menu-screen">
-        <h1>ARENA MULTIPLAYER</h1>
-
-        <p>
-            Explora la ciudad, consigue dinero y juega con tus amigos.
-        </p>
-
-        <div class="menu-buttons">
-            <button id="solo-btn">Jugar solo</button>
-            <button id="create-room-btn">Crear sala</button>
-            <button id="join-room-btn">Unirse a una sala</button>
-            <button id="customize-btn">Personalizar personaje</button>
+        <!-- fondo: fotos del propio juego que se van cambiando -->
+        <div class="slides" aria-hidden="true">
+            <figure class="slide" style="--img:url('menu/avenida.jpg')"><figcaption>Calle Océano, hora dorada</figcaption></figure>
+            <figure class="slide" style="--img:url('menu/flamingo.jpg')"><figcaption>Cabaret Flamingo Rosa, de noche</figcaption></figure>
+            <figure class="slide" style="--img:url('menu/playa.jpg')"><figcaption>Playa Sur al atardecer</figcaption></figure>
+            <figure class="slide" style="--img:url('menu/banco.jpg')"><figcaption>Banco Central</figcaption></figure>
+            <figure class="slide" style="--img:url('menu/atardecer.jpg')"><figcaption>Avenida Central, 18:20</figcaption></figure>
         </div>
+        <div class="scrim" aria-hidden="true"></div>
+
+        <section class="menu-col">
+            <h1 class="logo" aria-label="Costa Neón">
+                <span class="logo-line">Costa</span>
+                <span class="logo-line">Neón</span>
+            </h1>
+            <p class="tagline">Roba, maneja y arma tu banda en la costa.</p>
+
+            <nav class="menu-buttons" aria-label="Menú principal">
+                <button id="solo-btn" class="menu-btn"><b>Jugar solo</b><small>Recorre la ciudad por tu cuenta.</small></button>
+                <button id="create-room-btn" class="menu-btn"><b>Crear sala</b><small>Te damos un código para que entren hasta 8 amigos.</small></button>
+                <button id="join-room-btn" class="menu-btn"><b>Unirse a una sala</b><small>Escribe el código de 5 letras que te pasaron.</small></button>
+                <button id="customize-btn" class="menu-btn"><b>Personaje</b><small>Cambia tu ropa, tu peinado y tu nombre.</small></button>
+            </nav>
+        </section>
 
         <section id="room-panel" hidden>
-            <h2>Unirse a una sala</h2>
-
-            <input
-                id="room-code"
-                placeholder="Código de la sala"
-            >
-
-            <button id="join-room-confirm">Entrar</button>
-            <button id="back-menu-btn">Volver</button>
+            <div class="room-box">
+                <h2>Unirse a una sala</h2>
+                <p>Pídele a tu amigo el código de su sala.</p>
+                <input id="room-code" placeholder="ABCDE" maxlength="5" autocomplete="off" spellcheck="false" aria-label="Código de la sala">
+                <div class="room-actions">
+                    <button id="join-room-confirm" class="neon-btn">Entrar a la sala</button>
+                    <button id="back-menu-btn" class="ghost-btn">Volver</button>
+                </div>
+            </div>
         </section>
+
+        <div id="loading" hidden>
+            <div class="load-word">Cargando la ciudad…</div>
+            <div class="load-bar"><span></span></div>
+        </div>
+
+        <footer class="menu-foot">WASD para moverte, clic para disparar, F para subirte a un auto, M para el mapa y P para el teléfono.</footer>
     </main>
 
     <main id="game-screen" hidden>
