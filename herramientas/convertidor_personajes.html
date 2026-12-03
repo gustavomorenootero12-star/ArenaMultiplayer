@@ -54,8 +54,8 @@
   </section>
   <section class="step">
     <h2><b>2</b>El personaje</h2>
-    <div class="drop" id="drop" tabindex="0">Arrastra aquí tu personaje<br><small>.fbx de Mixamo (With Skin) o .glb con huesos de Mixamo</small></div>
-    <input type="file" id="file" accept=".fbx,.glb" hidden>
+    <div class="drop" id="drop" tabindex="0">Arrastra aquí tu personaje<br><small>.fbx de Mixamo (With Skin), .glb / .gltf con huesos de Mixamo, o un .zip que los traiga</small></div>
+    <input type="file" id="file" accept=".fbx,.glb,.gltf,.zip" hidden>
     <div class="msg" id="fileMsg"></div>
   </section>
   <section class="step">
@@ -98,6 +98,7 @@ import * as THREE from "three";
 import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+import { unzipSync } from "three/addons/libs/fflate.module.js";
 
 // ---------- Esqueleto del juego (19 huesos) ----------
 const HB = ["hips","spine","chest","neck","head","shL","upL","foL","haL","shR","upR","foR","haR","thL","shinL","footL","thR","shinR","footR"];
@@ -171,19 +172,48 @@ $("tris").oninput = () => { $("trisV").textContent = $("tris").value; };
 $("tris").onchange = () => { if (src) runConvert(); };
 
 async function loadFile(f) {
-  srcName = f.name.replace(/\.[^.]+$/, "");
-  if (!$("name").value) $("name").value = srcName.replace(/_nonPBR|_/g, " ").trim();
   say("fileMsg", "Cargando " + f.name + "…");
   try {
-    const buf = await f.arrayBuffer();
-    src = await parseModel(buf, f.name);
+    let buf = await f.arrayBuffer(), name = f.name, files = null;
+    if (/\.(rar|7z)$/i.test(name)) throw new Error("Los .rar y .7z no los puedo abrir aquí. Dale clic derecho → Extraer todo, y arrastra el .fbx o .glb que sale (o vuelve a comprimirlo en .zip).");
+    if (/\.zip$/i.test(name)) {
+      // comprimido: buscar adentro el personaje (.fbx, .glb o .gltf) y sus texturas
+      let all;
+      try { all = unzipSync(new Uint8Array(buf)); } catch (e) { throw new Error("No pude abrir el .zip (puede estar dañado o tener contraseña)."); }
+      files = {};
+      for (const k in all) if (!k.endsWith("/") && !/__MACOSX/.test(k)) files[k] = all[k];
+      const keys = Object.keys(files);
+      const pickExt = (re) => keys.filter((k) => re.test(k)).sort((a, b) => files[b].length - files[a].length)[0];
+      const main = pickExt(/\.fbx$/i) || pickExt(/\.glb$/i) || pickExt(/\.gltf$/i);
+      if (!main) throw new Error("Dentro del .zip no hay ningún .fbx, .glb ni .gltf.");
+      name = main; buf = files[main].slice().buffer;
+      say("fileMsg", "Abriendo " + main.split("/").pop() + " del .zip…");
+    }
+    srcName = (files ? name.split("/").pop() : f.name).replace(/\.[^.]+$/, "");
+    $("name").value = srcName.replace(/_nonPBR|_/g, " ").trim();
+    src = await parseModel(buf, name, files);
     await runConvert();
   } catch (e) { console.error(e); src = null; conv = null; updateAdd(); say("fileMsg", e.message || String(e), "err"); }
 }
-async function parseModel(buf, name) {
+async function parseModel(buf, name, files) {
+  // con .zip: las texturas y archivos que pida el modelo se buscan dentro del .zip por su nombre
+  const manager = new THREE.LoadingManager();
+  if (files) {
+    const byName = {};
+    for (const k in files) byName[k.split("/").pop().toLowerCase()] = k;
+    const urls = {};
+    const mime = (k) => /\.png$/i.test(k) ? "image/png" : /\.jpe?g$/i.test(k) ? "image/jpeg" : /\.webp$/i.test(k) ? "image/webp" : "application/octet-stream";
+    manager.setURLModifier((url) => {
+      if (/^(blob|data):/.test(url)) return url;
+      const base = decodeURIComponent(url.split(/[\\/]/).pop().split("?")[0]).toLowerCase();
+      const k = byName[base];
+      if (!k) return url;
+      return urls[k] || (urls[k] = URL.createObjectURL(new Blob([files[k]], { type: mime(k) })));
+    });
+  }
   let o;
-  if (/\.glb$/i.test(name)) o = (await new GLTFLoader().parseAsync(buf, "")).scene;
-  else o = new FBXLoader().parse(buf, "");
+  if (/\.gl(b|tf)$/i.test(name)) o = (await new GLTFLoader(manager).parseAsync(/\.gltf$/i.test(name) ? new TextDecoder().decode(buf) : buf, "zip/")).scene;
+  else o = new FBXLoader(manager).parse(buf, "zip/");
   // esperar a que carguen las texturas que trae adentro
   const maps = []; o.traverse((m) => { if (m.isMesh) for (const mt of [].concat(m.material)) for (const k of ["map", "alphaMap"]) if (mt[k]) maps.push(mt[k]); });
   for (let t = 0; t < 150; t++) { if (maps.every((x) => x.image && (x.image.width || x.image.naturalWidth))) break; await new Promise((r) => setTimeout(r, 100)); }
