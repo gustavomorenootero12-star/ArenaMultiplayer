@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Costa Neón · Agregar personajes</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#14161c; --panel:#1d2029; --line:#2c303b; --txt:#e8e6e1; --dim:#9a9ca5; --neon:#ff4fa3; --ok:#4fd18b; --warn:#ffb84d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:14px; }
+  header h1 { margin:0; font-size:20px; font-weight:700; color:var(--neon); letter-spacing:.5px; }
+  header span { color:var(--dim); }
+  main { display:grid; grid-template-columns: 380px 1fr; gap:0; min-height:calc(100vh - 62px); }
+  aside { border-right:1px solid var(--line); padding:18px 20px; overflow:auto; }
+  section.step { margin-bottom:22px; }
+  section.step h2 { font-size:15px; margin:0 0 8px; }
+  section.step h2 b { display:inline-block; width:22px; height:22px; border-radius:50%; background:var(--neon); color:#111; text-align:center; line-height:22px; font-size:13px; margin-right:6px; }
+  button { font:inherit; background:var(--neon); color:#111; border:0; border-radius:8px; padding:9px 14px; font-weight:700; cursor:pointer; }
+  button.sec { background:#2f3340; color:var(--txt); font-weight:600; }
+  button:disabled { opacity:.4; cursor:default; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline:2px solid #fff; outline-offset:2px; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:22px 12px; text-align:center; color:var(--dim); cursor:pointer; }
+  .drop.over { border-color:var(--neon); color:var(--txt); }
+  label { display:block; margin:10px 0 4px; color:var(--dim); font-size:13px; }
+  input[type=text], select { width:100%; background:#11131a; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:8px 10px; font:inherit; }
+  input[type=range] { width:100%; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  .msg { margin-top:8px; font-size:13px; color:var(--dim); white-space:pre-line; }
+  .msg.ok { color:var(--ok); } .msg.err { color:#ff6b6b; } .msg.warn { color:var(--warn); }
+  #view { position:relative; }
+  #view canvas { display:block; width:100%; height:100%; }
+  #viewbar { position:absolute; left:16px; bottom:16px; display:flex; gap:8px; }
+  #info { position:absolute; left:16px; top:14px; color:var(--dim); font-size:13px; }
+  ul.list { list-style:none; padding:0; margin:6px 0 0; }
+  ul.list li { display:flex; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  ul.list li small { color:var(--dim); }
+  ul.list button { padding:4px 10px; font-size:12px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } #view { height:60vh; } }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.180.0/build/three.module.js", "three/addons/": "https://unpkg.com/three@0.180.0/examples/jsm/" } }
+</script>
+</head>
+<body>
+<header><h1>Costa Neón · Agregar personajes</h1><span>Mete personajes de Mixamo a tu juego sin IA</span></header>
+<main>
+<aside>
+  <section class="step">
+    <h2><b>1</b>Tu carpeta Public</h2>
+    <button id="pickDir">Elegir carpeta Public</button>
+    <div class="msg" id="dirMsg">Elige la carpeta <b>Public</b> de tu juego. Ahí se guardan los personajes.</div>
+  </section>
+  <section class="step">
+    <h2><b>2</b>El personaje</h2>
+    <div class="drop" id="drop" tabindex="0">Arrastra aquí tu personaje<br><small>.fbx de Mixamo (With Skin) o .glb con huesos de Mixamo</small></div>
+    <input type="file" id="file" accept=".fbx,.glb" hidden>
+    <div class="msg" id="fileMsg"></div>
+  </section>
+  <section class="step">
+    <h2><b>3</b>Para qué es</h2>
+    <label for="name">Nombre</label>
+    <input type="text" id="name" placeholder="por ejemplo: policia gordo">
+    <div class="row">
+      <div><label for="role">Tipo</label>
+        <select id="role">
+          <option value="gente">Gente de la calle</option>
+          <option value="policia">Policía</option>
+          <option value="swat">SWAT</option>
+          <option value="guardia">Guardia de seguridad</option>
+          <option value="jugador">Mi personaje</option>
+        </select></div>
+      <div><label for="sex">Es</label>
+        <select id="sex"><option value="m">Hombre</option><option value="f">Mujer</option></select></div>
+    </div>
+    <label for="tone">Tono de piel (claro → oscuro)</label>
+    <input type="range" id="tone" min="0" max="1" step="0.05" value="0.3">
+    <label for="tris">Detalle (triángulos): <span id="trisV">12000</span></label>
+    <input type="range" id="tris" min="5000" max="20000" step="1000" value="12000">
+  </section>
+  <section class="step">
+    <h2><b>4</b>Agregar</h2>
+    <button id="add" disabled>Agregar al juego</button>
+    <div class="msg" id="addMsg"></div>
+  </section>
+  <section class="step">
+    <h2>Ya agregados</h2>
+    <ul class="list" id="list"><li><small>Elige tu carpeta Public para verlos</small></li></ul>
+  </section>
+</aside>
+<div id="view"><div id="info">Aquí verás tu personaje caminando</div>
+  <div id="viewbar"><button class="sec" data-anim="walk">Caminar</button><button class="sec" data-anim="run">Correr</button><button class="sec" data-anim="cwalk">Agachado</button><button class="sec" data-anim="none">Quieto</button></div>
+</div>
+</main>
+<script type="module">
+import * as THREE from "three";
+import { FBXLoader } from "three/addons/loaders/FBXLoader.js";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { GLTFExporter } from "three/addons/exporters/GLTFExporter.js";
+
+// ---------- Esqueleto del juego (19 huesos) ----------
+const HB = ["hips","spine","chest","neck","head","shL","upL","foL","haL","shR","upR","foR","haR","thL","shinL","footL","thR","shinR","footR"];
+const PAR = { hips:null, spine:"hips", chest:"spine", neck:"chest", head:"neck", shL:"chest", upL:"shL", foL:"upL", haL:"foL", shR:"chest", upR:"shR", foR:"upR", haR:"foR", thL:"hips", shinL:"thL", footL:"shinL", thR:"hips", shinR:"thR", footR:"shinR" };
+const MAPB = { hips:"Hips", spine:"Spine", chest:"Spine2", neck:"Neck", head:"Head", shL:"LeftShoulder", upL:"LeftArm", foL:"LeftForeArm", haL:"LeftHand",
+  shR:"RightShoulder", upR:"RightArm", foR:"RightForeArm", haR:"RightHand", thL:"LeftUpLeg", shinL:"LeftLeg", footL:"LeftFoot", thR:"RightUpLeg", shinR:"RightLeg", footR:"RightFoot" };
+const KID = { hips:"spine", spine:"chest", chest:"neck", neck:"head", shL:"upL", upL:"foL", foL:"haL", shR:"upR", upR:"foR", foR:"haR", thL:"shinL", shinL:"footL", thR:"shinR", shinR:"footR" };
+const SAME = { head:"neck", haL:"foL", haR:"foR" };
+const ORDER = ["hips","spine","chest","neck","shL","upL","foL","shR","upR","foR","thL","shinL","thR","shinR"];
+// pose de reposo de la gente del juego (dirección de cada hueso hacia su hijo)
+const GDIR_RAW = {"hips":[0,0.9398,0.3417],"spine":[0,1,0.0067],"chest":[0,0.9934,-0.1151],"neck":[0,0.935,-0.3545],"shL":[-0.9845,-0.1683,0.0489],"upL":[-0.1289,-0.9917,0],"foL":[-0.1289,-0.9917,0],"shR":[0.9845,-0.1683,0.0489],"upR":[0.1289,-0.9917,0],"foR":[0.1289,-0.9917,0],"thL":[-0.035,-0.9994,0],"shinL":[-0.01,-1,0],"thR":[0.035,-0.9994,0],"shinR":[0.01,-1,0]};
+const GDIR = {}; for (const k in GDIR_RAW) GDIR[k] = new THREE.Vector3().fromArray(GDIR_RAW[k]).normalize();
+const norm = (n) => n.replace(/^mixamorig\d*[:_]?/i, "").replace(/_\d+$/, "");
+function gameOf(n) {
+  if (n === "Hips") return "hips"; if (n === "Spine" || n === "Spine1") return "spine"; if (n === "Spine2") return "chest";
+  if (/^Neck/.test(n)) return "neck"; if (/^Head|Eye|Jaw/.test(n)) return "head";
+  for (const S of ["Left", "Right"]) { const s = S[0];
+    if (n === S + "Shoulder") return "sh" + s; if (n === S + "Arm") return "up" + s; if (n === S + "ForeArm") return "fo" + s; if (n.startsWith(S + "Hand")) return "ha" + s;
+    if (n === S + "UpLeg") return "th" + s; if (n === S + "Leg") return "shin" + s; if (n.startsWith(S + "Foot") || n.startsWith(S + "Toe")) return "foot" + s; }
+  return null;
+}
+const $ = (id) => document.getElementById(id);
+const say = (id, text, cls) => { const e = $(id); e.innerHTML = text; e.className = "msg" + (cls ? " " + cls : ""); };
+
+// ---------- Carpeta Public ----------
+let dir = null, extraDir = null, lista = { personajes: [] }, animJ = null;
+async function readJSON(d, name) { try { const f = await (await d.getFileHandle(name)).getFile(); return JSON.parse(await f.text()); } catch (e) { return null; } }
+async function writeFile(d, name, data) { const h = await d.getFileHandle(name, { create: true }); const w = await h.createWritable(); await w.write(data); await w.close(); }
+$("pickDir").onclick = async () => {
+  if (!window.showDirectoryPicker) { say("dirMsg", "Tu navegador no deja elegir carpetas. Usa <b>Chrome</b> o <b>Edge</b>.<br>Igual puedes convertir: se descargan los archivos y los copias tú a Public/extra.", "warn"); return; }
+  try {
+    const d = await window.showDirectoryPicker({ id: "costa-public", mode: "readwrite" });
+    let ok = false; try { await d.getFileHandle("game.js"); ok = true; } catch (e) { /* no es Public */ }
+    if (!ok) { say("dirMsg", "Esa carpeta no tiene game.js. Elige la carpeta <b>Public</b> de tu juego.", "err"); return; }
+    dir = d; extraDir = await dir.getDirectoryHandle("extra", { create: true });
+    lista = (await readJSON(extraDir, "lista.json")) || { personajes: [] };
+    animJ = await readJSON(dir, "animaciones.json");
+    say("dirMsg", "Listo: carpeta <b>" + d.name + "</b>." + (animJ ? "" : "\nNo encontré animaciones.json (la vista previa no se moverá)."), "ok");
+    renderList(); buildPreviewClips(); updateAdd();
+  } catch (e) { if (e.name !== "AbortError") say("dirMsg", "No se pudo abrir la carpeta: " + e.message, "err"); }
+};
+function renderList() {
+  const ul = $("list"); ul.innerHTML = "";
+  if (!lista.personajes.length) { ul.innerHTML = "<li><small>Todavía no has agregado ninguno</small></li>"; return; }
+  const ROLE = { gente: "Gente", policia: "Policía", swat: "SWAT", guardia: "Guardia", jugador: "Mi personaje" };
+  for (const p of lista.personajes) {
+    const li = document.createElement("li");
+    li.innerHTML = "<span>" + p.nombre + " <small>· " + (ROLE[p.tipo] || p.tipo) + "</small></span>";
+    const b = document.createElement("button"); b.className = "sec"; b.textContent = "Quitar";
+    b.onclick = async () => {
+      if (!confirm("¿Quitar a " + p.nombre + " del juego?")) return;
+      lista.personajes = lista.personajes.filter((x) => x !== p);
+      await writeFile(extraDir, "lista.json", JSON.stringify(lista, null, 2));
+      try { await extraDir.removeEntry(p.archivo); } catch (e) { /* ya no estaba */ }
+      renderList();
+    };
+    li.appendChild(b); ul.appendChild(li);
+  }
+}
+
+// ---------- Cargar el archivo ----------
+let src = null, conv = null, srcName = "";
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") $("file").click(); };
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); };
+$("file").onchange = (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); };
+$("tris").oninput = () => { $("trisV").textContent = $("tris").value; };
+$("tris").onchange = () => { if (src) runConvert(); };
+
+async function loadFile(f) {
+  srcName = f.name.replace(/\.[^.]+$/, "");
+  if (!$("name").value) $("name").value = srcName.replace(/_nonPBR|_/g, " ").trim();
+  say("fileMsg", "Cargando " + f.name + "…");
+  try {
+    const buf = await f.arrayBuffer();
+    src = await parseModel(buf, f.name);
+    await runConvert();
+  } catch (e) { console.error(e); src = null; conv = null; updateAdd(); say("fileMsg", e.message || String(e), "err"); }
+}
+async function parseModel(buf, name) {
+  let o;
+  if (/\.glb$/i.test(name)) o = (await new GLTFLoader().parseAsync(buf, "")).scene;
+  else o = new FBXLoader().parse(buf, "");
+  // esperar a que carguen las texturas que trae adentro
+  const maps = []; o.traverse((m) => { if (m.isMesh) for (const mt of [].concat(m.material)) for (const k of ["map", "alphaMap"]) if (mt[k]) maps.push(mt[k]); });
+  for (let t = 0; t < 150; t++) { if (maps.every((x) => x.image && (x.image.width || x.image.naturalWidth))) break; await new Promise((r) => setTimeout(r, 100)); }
+  return o;
+}
+async function runConvert() {
+  say("fileMsg", "Convirtiendo… (puede tardar unos segundos)");
+  await new Promise((r) => setTimeout(r, 30));
+  conv = await convert(src, +$("tris").value);
+  showPreview(conv);
+  say("fileMsg", "Listo: " + conv.trisIn.toLocaleString() + " → " + conv.trisOut.toLocaleString() + " triángulos, " + conv.parts + " piezas." + (conv.warn ? "\n" + conv.warn : ""), conv.warn ? "warn" : "ok");
+  updateAdd();
+}
+function updateAdd() { $("add").disabled = !conv; }
+
+// ---------- Conversión ----------
+const b64 = null;
+function texCanvas(mat, size) {
+  const m = mat.map; if (!m || !m.image) return null;
+  const im = m.image, iw = im.width || im.naturalWidth, ih = im.height || im.naturalHeight;
+  const w = Math.min(size, iw), h = Math.min(size, ih);
+  const cv = document.createElement("canvas"); cv.width = w; cv.height = h; const cx = cv.getContext("2d");
+  cx.drawImage(im, 0, 0, w, h);
+  const alpha = !!(mat.alphaMap || mat.transparent || mat.alphaTest > 0);
+  if (mat.alphaMap && mat.alphaMap.image) {
+    const c2 = document.createElement("canvas"); c2.width = w; c2.height = h; const x2 = c2.getContext("2d"); x2.drawImage(mat.alphaMap.image, 0, 0, w, h);
+    const A = x2.getImageData(0, 0, w, h).data, D = cx.getImageData(0, 0, w, h);
+    for (let i = 0; i < A.length; i += 4) D.data[i + 3] = A[i + 1];
+    cx.putImageData(D, 0, 0);
+  }
+  return { cv, alpha };
+}
+async function convert(o, target) {
+  const root = new THREE.Group(); root.add(o); o.position.set(0, 0, 0); root.updateMatrixWorld(true);
+  const B = {}; o.traverse((x) => { if (x.isBone) { const n = norm(x.name); if (!B[n]) B[n] = x; } });
+  const missing = HB.filter((k) => !B[MAPB[k]]);
+  if (missing.length) throw new Error("Este modelo no tiene los huesos de Mixamo (faltan: " + missing.map((k) => MAPB[k]).join(", ") + ").\nSúbelo a mixamo.com con «Upload Character» y bájalo de ahí con «With Skin».");
+  const meshes = []; o.traverse((x) => { if (x.isSkinnedMesh) meshes.push(x); });
+  if (!meshes.length) throw new Error("El modelo no trae malla con huesos (skin).");
+  // tamaño: a metros, entre 1.4 y 2.1 m de alto
+  let sz = new THREE.Box3().setFromObject(o).getSize(new THREE.Vector3());
+  let sc = sz.y > 20 ? 0.01 : 1; if (sz.y * sc < 1.3 || sz.y * sc > 2.3) sc = 1.75 / sz.y;
+  root.scale.setScalar(sc); root.rotation.y = Math.PI; root.updateMatrixWorld(true);
+  // que su izquierda quede a la izquierda del juego (x negativa)
+  const va = new THREE.Vector3(), vb = new THREE.Vector3();
+  if (B.LeftArm.getWorldPosition(va).x > B.RightArm.getWorldPosition(vb).x) { root.rotation.y = 0; root.updateMatrixWorld(true); }
+  // pose de reposo igual a la del juego
+  const qa = new THREE.Quaternion(), qp = new THREE.Quaternion(), q = new THREE.Quaternion();
+  for (const k of ORDER) {
+    const a = B[MAPB[k]], c = B[MAPB[KID[k]]];
+    a.getWorldPosition(va); c.getWorldPosition(vb); const cur = vb.sub(va).normalize();
+    q.setFromUnitVectors(cur, GDIR[k]);
+    a.getWorldQuaternion(qa); a.parent.getWorldQuaternion(qp);
+    a.quaternion.copy(qp.invert().multiply(q.multiply(qa)));
+    root.updateMatrixWorld(true);
+  }
+  const J = {}; for (const k of HB) J[k] = B[MAPB[k]].getWorldPosition(new THREE.Vector3());
+  // hornear la malla en esa pose
+  const raw = []; let minY = 1e9;
+  const v = new THREE.Vector3(), nv = new THREE.Vector3(), acc = new THREE.Vector3(), accN = new THREE.Vector3(), m3 = new THREE.Matrix3(), t1 = new THREE.Vector3(), t2 = new THREE.Vector3();
+  let trisIn = 0;
+  const matInfo = new Map();
+  for (const m of meshes) {
+    const sk = m.skeleton;
+    const Bm = sk.bones.map((b, i) => new THREE.Matrix4().copy(m.matrixWorld).multiply(m.bindMatrixInverse).multiply(b.matrixWorld).multiply(sk.boneInverses[i]).multiply(m.bindMatrix));
+    const Bn = Bm.map((M) => new THREE.Matrix3().setFromMatrix4(M));
+    const gmap = sk.bones.map((b) => { let x = b; while (x && x.isBone) { const g = gameOf(norm(x.name)); if (g) return HB.indexOf(g); x = x.parent; } return 0; });
+    const G = m.geometry, P = G.attributes.position, N = G.attributes.normal, U = G.attributes.uv, SI = G.attributes.skinIndex, SW = G.attributes.skinWeight, n = P.count;
+    const pos = new Float64Array(n * 3), nrm = new Float32Array(n * 3), uv = new Float32Array(n * 2), ji = new Uint16Array(n * 4), jw = new Float32Array(n * 4), wfull = new Float32Array(n * 19);
+    for (let i = 0; i < n; i++) {
+      acc.set(0, 0, 0); accN.set(0, 0, 0);
+      v.fromBufferAttribute(P, i); if (N) nv.fromBufferAttribute(N, i); else nv.set(0, 1, 0);
+      for (let k = 0; k < 4; k++) { const w = SW.getComponent(i, k); if (w <= 0) continue; const bi = SI.getComponent(i, k);
+        acc.addScaledVector(t1.copy(v).applyMatrix4(Bm[bi]), w); accN.addScaledVector(t2.copy(nv).applyMatrix3(Bn[bi]), w);
+        wfull[i * 19 + gmap[bi]] += w; }
+      pos[i * 3] = acc.x; pos[i * 3 + 1] = acc.y; pos[i * 3 + 2] = acc.z; accN.normalize(); nrm[i * 3] = accN.x; nrm[i * 3 + 1] = accN.y; nrm[i * 3 + 2] = accN.z;
+      if (U) { uv[i * 2] = U.getX(i); uv[i * 2 + 1] = U.getY(i); }
+      const L = []; for (let g = 0; g < 19; g++) if (wfull[i * 19 + g] > 0) L.push([g, wfull[i * 19 + g]]);
+      L.sort((a, b) => b[1] - a[1]); const top = L.slice(0, 4), t = top.reduce((s, e) => s + e[1], 0) || 1;
+      top.forEach((e, k) => { ji[i * 4 + k] = e[0]; jw[i * 4 + k] = e[1] / t; });
+      if (acc.y < minY) minY = acc.y;
+    }
+    const mats = [].concat(m.material);
+    const cnt = G.index ? G.index.count : n;
+    const groups = G.groups.length ? G.groups : [{ start: 0, count: cnt, materialIndex: 0 }];
+    for (const gr of groups) {
+      const mat = mats[gr.materialIndex] || mats[0];
+      const idx = new Uint32Array(gr.count); for (let k = 0; k < gr.count; k++) idx[k] = G.index ? G.index.getX(gr.start + k) : gr.start + k;
+      raw.push({ name: m.name, mat, pos, nrm, uv, ji, jw, wfull, idx, n });
+      trisIn += gr.count / 3;
+      if (!matInfo.has(mat)) matInfo.set(mat, null);
+    }
+  }
+  const off = new THREE.Vector3(-J.hips.x, -minY, -J.hips.z);
+  for (const k of HB) J[k].add(off);
+  // texturas (1024, pelo 512)
+  const outMats = new Map();
+  for (const mat of matInfo.keys()) {
+    const hairy = /hair|lash|brow|eyelea/i.test(mat.name || "");
+    const tc = texCanvas(mat, hairy ? 512 : 1024);
+    const mm = new THREE.MeshStandardMaterial({ name: (mat.name || "piel").replace(/[^\w]/g, "_"), roughness: 0.85, metalness: 0 });
+    if (tc) { const tx = new THREE.CanvasTexture(tc.cv); tx.colorSpace = THREE.SRGBColorSpace; tx.flipY = mat.map.flipY; tx.userData.mimeType = tc.alpha ? "image/png" : "image/jpeg"; mm.map = tx; if (tc.alpha) { mm.alphaTest = 0.5; mm.side = THREE.DoubleSide; } }
+    else if (mat.color) mm.color.copy(mat.color);
+    outMats.set(mat, mm);
+  }
+  // soldar, aligerar y armar las piezas
+  const ratio = Math.min(1, target / trisIn); let trisOut = 0;
+  const geos = [];
+  for (const r of raw) {
+    const map = new Map(), newIdx = [], keep = [];
+    const remap = new Int32Array(r.n).fill(-1);
+    for (const i of new Set(r.idx)) {
+      const key = [Math.round(r.pos[i * 3] * 2e4), Math.round(r.pos[i * 3 + 1] * 2e4), Math.round(r.pos[i * 3 + 2] * 2e4), Math.round(r.uv[i * 2] * 2e4), Math.round(r.uv[i * 2 + 1] * 2e4), Math.round(r.nrm[i * 3] * 50), Math.round(r.nrm[i * 3 + 1] * 50), Math.round(r.nrm[i * 3 + 2] * 50), r.ji[i * 4], r.ji[i * 4 + 1]].join(",");
+      let j = map.get(key); if (j === undefined) { j = keep.length; keep.push(i); map.set(key, j); } remap[i] = j;
+    }
+    for (let k = 0; k < r.idx.length; k += 3) { const a = remap[r.idx[k]], b = remap[r.idx[k + 1]], c = remap[r.idx[k + 2]]; if (a !== b && b !== c && a !== c) newIdx.push(a, b, c); }
+    const nk = keep.length, P = new Float64Array(nk * 3), W = new Float32Array(nk * 19);
+    keep.forEach((i, j) => { P[j * 3] = r.pos[i * 3] + off.x; P[j * 3 + 1] = r.pos[i * 3 + 1] + off.y; P[j * 3 + 2] = r.pos[i * 3 + 2] + off.z; W.set(r.wfull.subarray(i * 19, i * 19 + 19), j * 19); });
+    const lash = /lash|eyelea/i.test(r.name);
+    const want = lash ? newIdx.length / 3 : Math.max(40, Math.round(newIdx.length / 3 * ratio));
+    const F = want < newIdx.length / 3 ? simplifyMesh(P, newIdx, want, W, 19) : newIdx;
+    // solo los vértices que se usan
+    const used = new Int32Array(nk).fill(-1); let u = 0; const order = [];
+    for (const x of F) if (used[x] < 0) { used[x] = u++; order.push(x); }
+    const g = new THREE.BufferGeometry();
+    const fp = new Float32Array(u * 3), fn = new Float32Array(u * 3), fu = new Float32Array(u * 2), fi = new Uint16Array(u * 4), fw = new Float32Array(u * 4);
+    order.forEach((j, t) => { const i = keep[j];
+      fp[t * 3] = P[j * 3]; fp[t * 3 + 1] = P[j * 3 + 1]; fp[t * 3 + 2] = P[j * 3 + 2];
+      fn.set(r.nrm.subarray(i * 3, i * 3 + 3), t * 3); fu.set(r.uv.subarray(i * 2, i * 2 + 2), t * 2); fi.set(r.ji.subarray(i * 4, i * 4 + 4), t * 4); fw.set(r.jw.subarray(i * 4, i * 4 + 4), t * 4); });
+    g.setAttribute("position", new THREE.BufferAttribute(fp, 3)); g.setAttribute("normal", new THREE.BufferAttribute(fn, 3)); g.setAttribute("uv", new THREE.BufferAttribute(fu, 2));
+    g.setAttribute("skinIndex", new THREE.BufferAttribute(fi, 4)); g.setAttribute("skinWeight", new THREE.BufferAttribute(fw, 4));
+    g.setIndex(F.map((x) => used[x]));
+    geos.push({ g, mat: outMats.get(r.mat), name: r.name });
+    trisOut += F.length / 3;
+  }
+  root.remove(o);
+  const h = sz.y * sc;
+  return { joints: J, geos, trisIn, trisOut, parts: geos.length, warn: h < 1.3 || h > 2.3 ? "Su tamaño era raro; lo dejé de 1.75 m." : "" };
+}
+// arma el personaje con el esqueleto del juego
+function buildRig(c, id) {
+  const H = new THREE.Group(); H.name = "H_" + id;
+  const bones = {}, list = [];
+  for (const k of HB) { const b = new THREE.Bone(); b.name = k; const p = PAR[k]; b.position.copy(c.joints[k]).sub(p ? c.joints[p] : new THREE.Vector3()); bones[k] = b; list.push(b); if (p) bones[p].add(b); }
+  H.add(bones.hips); H.updateMatrixWorld(true);
+  const skel = new THREE.Skeleton(list);
+  for (const p of c.geos) { const m = new THREE.SkinnedMesh(p.g, p.mat); m.name = id + "_" + p.name; m.castShadow = true; m.frustumCulled = false; H.add(m); m.bind(skel, new THREE.Matrix4()); }
+  return { H, bones, skel };
+}
+
+// ---------- Vista previa ----------
+const view = $("view");
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.shadowMap.enabled = true; renderer.toneMapping = THREE.ACESFilmicToneMapping;
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x1b1e26);
+scene.add(new THREE.HemisphereLight(0xdfe6ff, 0x2a2420, 1.6));
+const sun = new THREE.DirectionalLight(0xfff1dd, 2.4); sun.position.set(3, 6, 4); sun.castShadow = true; scene.add(sun);
+const floor = new THREE.Mesh(new THREE.CircleGeometry(4, 48), new THREE.MeshStandardMaterial({ color: 0x2a2e38, roughness: 0.9 })); floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 100);
+let rig = null, anim = "walk", clips = null, t0 = performance.now(), angle = 0.5;
+function resize() { const w = view.clientWidth, h = view.clientHeight || 500; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+let dragging = false, lx = 0;
+renderer.domElement.onpointerdown = (e) => { dragging = true; lx = e.clientX; };
+addEventListener("pointerup", () => { dragging = false; });
+addEventListener("pointermove", (e) => { if (dragging) { angle -= (e.clientX - lx) * 0.01; lx = e.clientX; } });
+for (const b of document.querySelectorAll("#viewbar button")) b.onclick = () => { anim = b.dataset.anim; };
+function showPreview(c) {
+  if (rig) scene.remove(rig.H);
+  rig = buildRig(c, "vista"); rig.H.rotation.y = Math.PI; scene.add(rig.H);
+  $("info").textContent = "Arrastra para girar";
+}
+// animaciones del juego (animaciones.json) puestas en este esqueleto
+function buildPreviewClips() {
+  if (!animJ) return;
+  const C = {}, va = new THREE.Vector3(), vb = new THREE.Vector3();
+  for (const k of HB) { if (KID[k] && animJ.dirs[k]) { va.copy(GDIR[k]); vb.fromArray(animJ.dirs[k]).normalize(); C[k] = new THREE.Quaternion().setFromUnitVectors(va, vb); } }
+  for (const k in SAME) C[k] = C[SAME[k]] ? C[SAME[k]].clone() : new THREE.Quaternion();
+  for (const k of HB) if (!C[k]) C[k] = new THREE.Quaternion();
+  clips = {};
+  const X = {}, q = new THREE.Quaternion();
+  for (const key of ["walk", "run", "cwalk"]) {
+    const c = animJ.clips[key]; if (!c) continue;
+    const nF = c.p.length / 3, frames = [];
+    for (let i = 0; i < nF; i++) {
+      for (const k of HB) { X[k] = X[k] || new THREE.Quaternion(); if (c.q[k]) X[k].fromArray(c.q[k], i * 4).normalize().multiply(C[k]); else X[k].identity(); }
+      const f = {}; for (const k of HB) { const p = PAR[k]; f[k] = (p ? q.copy(X[p]).invert().multiply(X[k]) : q.copy(X[k])).normalize().clone(); }
+      f.hips_p = new THREE.Vector3(c.p[i * 3], c.p[i * 3 + 1], c.p[i * 3 + 2]); frames.push(f);
+    }
+    clips[key] = { dur: c.dur, fps: c.fps, frames };
+  }
+}
+const _q = new THREE.Quaternion();
+function animate() {
+  requestAnimationFrame(animate);
+  const t = (performance.now() - t0) / 1000;
+  if (!dragging) angle += 0.003;
+  const r = 4.8; camera.position.set(Math.sin(angle) * r, 1.3, Math.cos(angle) * r); camera.lookAt(0, 0.92, 0);
+  if (rig) {
+    const c = clips && clips[anim];
+    const hipRest = conv.joints.hips;
+    if (c) {
+      const ft = (t % c.dur) * c.fps, i0 = Math.floor(ft) % c.frames.length, i1 = (i0 + 1) % c.frames.length, a = ft - Math.floor(ft);
+      for (const k of HB) rig.bones[k].quaternion.copy(c.frames[i0][k]).slerp(c.frames[i1][k], a);
+      rig.bones.hips.position.lerpVectors(c.frames[i0].hips_p, c.frames[i1].hips_p, a).add(new THREE.Vector3(hipRest.x, hipRest.y - 1.02, hipRest.z));
+    } else { for (const k of HB) rig.bones[k].quaternion.identity(); rig.bones.hips.position.copy(hipRest); }
+  }
+  renderer.render(scene, camera);
+}
+animate();
+
+// ---------- Guardar en el juego ----------
+async function exportGLB(c, id) {
+  const { H } = buildRig(c, id);
+  const sc = new THREE.Scene(); sc.add(H); sc.updateMatrixWorld(true);
+  return await new GLTFExporter().parseAsync(sc, { binary: true });
+}
+function slug(s) { return (s || "personaje").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 24) || "personaje"; }
+$("add").onclick = async () => {
+  if (!conv) return;
+  const nombre = $("name").value.trim() || srcName, tipo = $("role").value, sexo = $("sex").value;
+  let id = sexo + "_x" + slug(nombre);
+  const ids = new Set(lista.personajes.map((p) => p.id)); let k = 2; const base = id; while (ids.has(id)) id = base + k++;
+  $("add").disabled = true; say("addMsg", "Guardando…");
+  try {
+    const glb = await exportGLB(conv, id);
+    const entry = { id, nombre, tipo, sexo, tono: +$("tone").value, archivo: id + ".glb" };
+    if (tipo === "jugador") lista.personajes = lista.personajes.filter((p) => p.tipo !== "jugador");   // solo uno para ti
+    lista.personajes.push(entry);
+    if (dir) {
+      await writeFile(extraDir, entry.archivo, glb);
+      await writeFile(extraDir, "lista.json", JSON.stringify(lista, null, 2));
+      say("addMsg", "✔ " + nombre + " ya está en el juego (Public/extra).\nAbre o recarga el juego para verlo. Para Render, sube la carpeta extra a GitHub.", "ok");
+      renderList();
+    } else {
+      download(new Blob([glb]), entry.archivo); download(new Blob([JSON.stringify(lista, null, 2)]), "lista.json");
+      say("addMsg", "Se descargaron " + entry.archivo + " y lista.json.\nCópialos a la carpeta Public/extra de tu juego (créala si no existe).", "warn");
+    }
+  } catch (e) { console.error(e); say("addMsg", "No se pudo guardar: " + e.message, "err"); }
+  $("add").disabled = false;
+};
+function download(blob, name) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); }
+// para pruebas
+window.__tool = { parseModel, convert, exportGLB, setAnim: (j) => { animJ = j; buildPreviewClips(); }, show: (c) => { conv = c; showPreview(c); } };
+
+// ---------- Aligerar mallas (colapso de aristas con error cuadrático) ----------
+// Deja cada vértice que sobrevive tal cual (UV, normal y pesos intactos). Las costuras no se mueven.
+function simplifyMesh(pos, idx, target, wts, nW) {
+    const n = pos.length / 3, m0 = idx.length / 3;
+    if (m0 <= target) return idx;
+    const F = Int32Array.from(idx), alive = new Uint8Array(m0).fill(1);
+    const vf = Array.from({ length: n }, () => new Set());
+    for (let f = 0; f < m0; f++) for (let k = 0; k < 3; k++) vf[F[f * 3 + k]].add(f);
+    // costuras: varios vértices en la misma posición
+    const locked = new Uint8Array(n), seen = new Map();
+    for (let i = 0; i < n; i++) {
+        const key = Math.round(pos[i * 3] * 1e4) + "," + Math.round(pos[i * 3 + 1] * 1e4) + "," + Math.round(pos[i * 3 + 2] * 1e4);
+        const j = seen.get(key);
+        if (j === undefined) seen.set(key, i); else { locked[i] = 1; locked[j] = 1; }
+    }
+    const Q = new Float64Array(n * 10);
+    const addQ = (v, a, b, c, d, w) => { const o = v * 10; Q[o] += a * a * w; Q[o + 1] += a * b * w; Q[o + 2] += a * c * w; Q[o + 3] += a * d * w; Q[o + 4] += b * b * w; Q[o + 5] += b * c * w; Q[o + 6] += b * d * w; Q[o + 7] += c * c * w; Q[o + 8] += c * d * w; Q[o + 9] += d * d * w; };
+    const fnrm = new Float64Array(m0 * 3);
+    const P = (i, k) => pos[i * 3 + k];
+    for (let f = 0; f < m0; f++) {
+        const a = F[f * 3], b = F[f * 3 + 1], c = F[f * 3 + 2];
+        const ux = P(b, 0) - P(a, 0), uy = P(b, 1) - P(a, 1), uz = P(b, 2) - P(a, 2), vx = P(c, 0) - P(a, 0), vy = P(c, 1) - P(a, 1), vz = P(c, 2) - P(a, 2);
+        let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx; const ar = Math.hypot(nx, ny, nz) + 1e-12;
+        nx /= ar; ny /= ar; nz /= ar; fnrm[f * 3] = nx; fnrm[f * 3 + 1] = ny; fnrm[f * 3 + 2] = nz;
+        const d = -(nx * P(a, 0) + ny * P(a, 1) + nz * P(a, 2));
+        for (const v of [a, b, c]) addQ(v, nx, ny, nz, d, ar);
+    }
+    // bordes abiertos (mechones de pelo, orillas de ropa)
+    const ec = new Map(), ek = (u, v) => u < v ? u * n + v : v * n + u;
+    for (let f = 0; f < m0; f++) for (let k = 0; k < 3; k++) { const e = ek(F[f * 3 + k], F[f * 3 + (k + 1) % 3]); ec.set(e, (ec.get(e) || 0) + 1); }
+    for (let f = 0; f < m0; f++) for (let k = 0; k < 3; k++) {
+        const u = F[f * 3 + k], v = F[f * 3 + (k + 1) % 3], c = ec.get(ek(u, v));
+        if (c === 1) {
+            const ex = P(v, 0) - P(u, 0), ey = P(v, 1) - P(u, 1), ez = P(v, 2) - P(u, 2), L = Math.hypot(ex, ey, ez) + 1e-12;
+            let bx = ey * fnrm[f * 3 + 2] - ez * fnrm[f * 3 + 1], by = ez * fnrm[f * 3] - ex * fnrm[f * 3 + 2], bz = ex * fnrm[f * 3 + 1] - ey * fnrm[f * 3];
+            const bl = Math.hypot(bx, by, bz) + 1e-12; bx /= bl; by /= bl; bz /= bl;
+            const d = -(bx * P(u, 0) + by * P(u, 1) + bz * P(u, 2));
+            addQ(u, bx, by, bz, d, L * L * 4); addQ(v, bx, by, bz, d, L * L * 4);
+        } else if (c > 2) { locked[u] = 1; locked[v] = 1; }
+    }
+    const stamp = new Int32Array(n);
+    const cost = (a, b) => {
+        if (locked[a]) return -1;
+        const oa = a * 10, ob = b * 10, x = P(b, 0), y = P(b, 1), z = P(b, 2);
+        const q = (k) => Q[oa + k] + Q[ob + k];
+        let c = q(0) * x * x + 2 * q(1) * x * y + 2 * q(2) * x * z + 2 * q(3) * x + q(4) * y * y + 2 * q(5) * y * z + 2 * q(6) * y + q(7) * z * z + 2 * q(8) * z + q(9);
+        const L2 = (P(a, 0) - x) ** 2 + (P(a, 1) - y) ** 2 + (P(a, 2) - z) ** 2;
+        if (wts) { let dw = 0; for (let k = 0; k < nW; k++) dw += Math.abs(wts[a * nW + k] - wts[b * nW + k]); c += 0.05 * dw * L2; }
+        return Math.max(0, c) + 1e-9 * L2;
+    };
+    // montón (heap) de colapsos posibles
+    const H = [];
+    const hpush = (e) => { H.push(e); let i = H.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (H[p][0] <= e[0]) break; H[i] = H[p]; i = p; } H[i] = e; };
+    const hpop = () => { const top = H[0], last = H.pop(); if (H.length) { H[0] = last; let i = 0; const L = H.length; for (;;) { const l = 2 * i + 1, r = l + 1; let s = i; if (l < L && H[l][0] < H[s][0]) s = l; if (r < L && H[r][0] < H[s][0]) s = r; if (s === i) break; const t = H[i]; H[i] = H[s]; H[s] = t; i = s; } } return top; };
+    const nbrs = (a) => { const s = new Set(); for (const f of vf[a]) for (let k = 0; k < 3; k++) { const x = F[f * 3 + k]; if (x !== a) s.add(x); } return s; };
+    const pushV = (a) => { for (const b of nbrs(a)) { let c = cost(a, b); if (c >= 0) hpush([c, a, b, stamp[a], stamp[b]]); c = cost(b, a); if (c >= 0) hpush([c, b, a, stamp[b], stamp[a]]); } };
+    for (let a = 0; a < n; a++) if (!locked[a]) for (const b of nbrs(a)) { const c = cost(a, b); if (c >= 0) hpush([c, a, b, 0, 0]); }
+    let faces = m0;
+    const tri = [0, 0, 0];
+    while (H.length && faces > target) {
+        const [c, a, b, sa, sb] = hpop();
+        if (sa !== stamp[a] || sb !== stamp[b] || !vf[a].size) continue;
+        let ok = true; const rem = [];
+        for (const f of vf[a]) {
+            tri[0] = F[f * 3]; tri[1] = F[f * 3 + 1]; tri[2] = F[f * 3 + 2];
+            if (tri[0] === b || tri[1] === b || tri[2] === b) { rem.push(f); continue; }
+            const nrm = (rep) => {
+                const p = tri.map((x) => (rep && x === a ? b : x));
+                const ux = P(p[1], 0) - P(p[0], 0), uy = P(p[1], 1) - P(p[0], 1), uz = P(p[1], 2) - P(p[0], 2), vx = P(p[2], 0) - P(p[0], 0), vy = P(p[2], 1) - P(p[0], 1), vz = P(p[2], 2) - P(p[0], 2);
+                return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
+            };
+            const n0 = nrm(false), n1 = nrm(true), l0 = Math.hypot(...n0), l1 = Math.hypot(...n1);
+            if (l0 < 1e-12 || l1 < 1e-12 || n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] < 0.25 * l0 * l1) { ok = false; break; }
+        }
+        if (!ok || !rem.length) continue;
+        const na = nbrs(a), nb = nbrs(b);
+        let common = 0; for (const x of na) if (nb.has(x)) common++;
+        if (common > rem.length) continue;
+        for (const f of rem) { alive[f] = 0; faces--; for (let k = 0; k < 3; k++) vf[F[f * 3 + k]].delete(f); }
+        for (const f of [...vf[a]]) { for (let k = 0; k < 3; k++) if (F[f * 3 + k] === a) F[f * 3 + k] = b; vf[b].add(f); }
+        vf[a].clear();
+        for (let k = 0; k < 10; k++) Q[b * 10 + k] += Q[a * 10 + k];
+        stamp[a]++; stamp[b]++;
+        for (const x of na) stamp[x]++; for (const x of nb) stamp[x]++;
+        pushV(b);
+        for (const x of na) if (x !== b && vf[x].size) pushV(x);
+    }
+    const out = [];
+    for (let f = 0; f < m0; f++) if (alive[f]) out.push(F[f * 3], F[f * 3 + 1], F[f * 3 + 2]);
+    return out;
+}
+
+</script>
+</body>
+</html>

@@ -2904,6 +2904,7 @@ function poseGive(B, t) {
 // 19 huesos y las mismas animaciones que personajes.glb.
 // =====================================================================
 let GENTE = null;
+let PLAYER_PERSON = null;   // personaje propio elegido con la herramienta
 const GENTE_INFO = {   // tono de piel (0 claro .. 1 oscuro) y para qué sirve cada persona
     m_casual1: { tone: 0.35, tags: "law" }, m_casual2: { tone: 0.85, tags: "civil thug" },
     m_casual3: { tone: 0.8, tags: "civil thug" }, m_casual4: { tone: 0.3, tags: "civil" },
@@ -2927,9 +2928,24 @@ const genteReady = (async () => {
         const extra = await loader.loadAsync("bailarinas.glb").catch(() => null);
         // personajes de Mixamo pasados al mismo esqueleto (SWAT, guardia y gente de la calle)
         const extra2 = await loader.loadAsync("gente2.glb").catch(() => null);
+        // personajes que agregas tú con herramientas/convertidor_personajes.html (carpeta extra)
+        const extraScenes = [];
+        try {
+            const r = await fetch("extra/lista.json", { cache: "no-store" });
+            const L = r.ok ? ((await r.json()).personajes || []) : [];
+            const TAG = { gente: "civil", policia: "police", swat: "swat", guardia: "guard", jugador: "player" };
+            for (const e of L) {
+                if (!/^[mf]_x[a-z0-9_]+$/.test(e.id || "")) continue;
+                const g = await loader.loadAsync("extra/" + e.archivo).catch(() => null);
+                if (!g) continue;
+                extraScenes.push(g.scene);
+                GENTE_INFO[e.id] = { tone: +e.tono || 0.4, tags: TAG[e.tipo] || "civil", own: 1 };
+                if (e.tipo === "jugador") PLAYER_PERSON = e.id;
+            }
+        } catch (err) { /* sin personajes extra */ }
         const people = {};
         const mats = new Map();
-        for (const sc of [gltf.scene, extra && extra.scene, extra2 && extra2.scene]) {
+        for (const sc of [gltf.scene, extra && extra.scene, extra2 && extra2.scene, ...extraScenes]) {
         if (!sc) continue;
         sc.updateMatrixWorld(true);
         sc.traverse((o) => {
@@ -2978,9 +2994,20 @@ const genteReady = (async () => {
 // Qué persona usar para un atuendo (siempre la misma para el mismo atuendo)
 function pickPerson(o) {
     if (o.person && GENTE[o.person]) return o.person;
-    const keys = Object.keys(GENTE).filter((k) => !/dancer/.test((GENTE_INFO[k] || {}).tags || ""));
+    if (o.isPlayer && PLAYER_PERSON && GENTE[PLAYER_PERSON]) return PLAYER_PERSON;
+    const keys = Object.keys(GENTE).filter((k) => !/dancer|player/.test((GENTE_INFO[k] || {}).tags || ""));
     const F = !!o.female;
-    if (o.vest && !F && GENTE.m_swat) return "m_swat";
+    const hsh0 = Math.abs(((o.topColor || 0) * 7 + (o.bottomColor || 0) * 3 + (o.hair || 0) + (o.skin || 0)) | 0);
+    const byTag = (re) => keys.filter((k) => re.test((GENTE_INFO[k] || {}).tags || "") && (k[0] === "f") === F);
+    // policías, SWAT y guardias: también los que agregaste con la herramienta
+    if (o.vest) { const L = byTag(/swat/); if (L.length) return L[hsh0 % L.length]; }
+    if (o.badge) {
+        const guard = o.topColor === 0x4a5568;
+        const L = byTag(guard ? /guard/ : /police|law/).filter((k) => guard || GENTE_INFO[k].own || /law/.test(GENTE_INFO[k].tags));
+        const own = L.filter((k) => /^[mf]_x/.test(k));
+        const pool = own.length ? own.concat(L.filter((k) => !/^[mf]_x/.test(k)).slice(0, 1)) : L;
+        if (pool.length && (guard || own.length)) return pool[hsh0 % pool.length];
+    }
     if (o.vest || o.badge) return GENTE[F ? "f_suit" : "m_casual1"] ? (F ? "f_suit" : "m_casual1") : keys[0];
     if (o.tie) return F ? "f_suit" : "m_suit";
     const tone = 1 - new THREE.Color(o.skin || 0xd9a070).getHSL({ h: 0, s: 0, l: 0 }).l * 1.25;
@@ -8677,7 +8704,7 @@ function outfitFor(kind, o) {
         out.bottom = "pants"; out.bottomColor = kind === "guard" ? 0x1f2533 : 0x1b2a4a;
         out.shoe = 0x111111; out.badge = true; out.glasses = false;
         out.hat = { type: "police", color: kind === "guard" ? 0x1f2533 : 0x13234a };
-        if (kind === "guard" && !out.female) out.person = "m_mx18";   // guardia de seguridad de negro
+
     } else if (kind === "swat") {
         out.female = false; out.beard = false; out.hairStyle = "buzz";
         out.top = "long"; out.topColor = 0x2b2e33; out.bottom = "pants"; out.bottomColor = 0x22252a;
@@ -14499,7 +14526,7 @@ function updateSelfAvatar(dt) {
     const key = JSON.stringify(profile.outfit);
     if (selfAvatar && (selfAvatarKey !== key)) { scene.remove(selfAvatar.root); selfAvatar = null; }
     if (!show) { if (selfAvatar) selfAvatar.root.visible = false; TP.init = false; return; }
-    if (!selfAvatar) { selfAvatar = buildHuman(profile.outfit); selfAvatarKey = key; scene.add(selfAvatar.root); }
+    if (!selfAvatar) { selfAvatar = buildHuman(Object.assign({}, profile.outfit, { isPlayer: true })); selfAvatarKey = key; scene.add(selfAvatar.root); }
     const h = selfAvatar;
     h.root.visible = true;
     const guns = selfGuns(h);
@@ -14666,7 +14693,7 @@ function refreshPlayerLook() {
             if (m.isMesh && m.material && m.material.userData && m.material.userData.sleeve) m.material.color.set(profileShirt());
         });
     }
-    if (netOn && socket) socket.emit("outfit", profile.outfit);
+    if (netOn && socket) socket.emit("outfit", PLAYER_PERSON ? Object.assign({}, profile.outfit, { person: PLAYER_PERSON }) : profile.outfit);
 }
 
 // Menú principal: nombre y apariencia (gratis)
@@ -16258,7 +16285,7 @@ function netStart(mode, code) {
         socket = window.io();
         const timer = setTimeout(() => finish({ ok: false, msg: "El servidor no respondió (si está en Render, espera un minuto a que despierte)" }), 12000);
         socket.on("connect", () => {
-            const payload = { name: profile.name, outfit: profile.outfit, code: roomCode || code };
+            const payload = { name: profile.name, outfit: PLAYER_PERSON ? Object.assign({}, profile.outfit, { person: PLAYER_PERSON }) : profile.outfit, code: roomCode || code };
             const ev = (roomCode || mode === "join") ? "joinRoom" : "createRoom";
             socket.emit(ev, payload, (res) => {
                 clearTimeout(timer);
