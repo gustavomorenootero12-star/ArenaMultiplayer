@@ -76,6 +76,17 @@ function crewApply(cr, a, who) {
         cr.name = String(a.name || "Mi banda").slice(0, 24);
         return { ok: true };
     }
+    // lo que cada jugador ya había comprado (se guarda en su computadora) se suma a la banda
+    if (a.t === "merge") {
+        const ok = /^[a-z0-9_]{1,20}$/;
+        if (Array.isArray(a.props)) for (const id of a.props.slice(0, 30)) if (typeof id === "string" && ok.test(id) && !cr.props[id]) cr.props[id] = { owner: who, till: 0 };
+        if (a.preps && typeof a.preps === "object") for (const h of Object.keys(a.preps).slice(0, 10)) {
+            if (!ok.test(h) || !a.preps[h] || typeof a.preps[h] !== "object") continue;
+            cr.preps[h] = cr.preps[h] || {};
+            for (const pid of Object.keys(a.preps[h]).slice(0, 10)) if (ok.test(pid) && a.preps[h][pid]) cr.preps[h][pid] = true;
+        }
+        return { ok: true };
+    }
     return { ok: false, msg: "Acción desconocida" };
 }
 

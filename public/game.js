@@ -81,12 +81,12 @@ const ICON_STYLE = {
     "bank": ["B", "#d4af37"], "guns": ["A", "#e07b2a"], "police": ["P", "#2f6fdc"],
     "hospital": ["H", "#d94141"], "atm": ["$", "#8e6bd8"], "gas": ["Gs", "#3aa655"],
     "prop": ["★", "#7f8c99"], "mission": ["!", "#ffd23f"], "club18": ["18", "#e91e63"],
-    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"], "amigo": ["?", "#9c69c9"], "nest": ["⌖", "#5a7a3a"]
+    "buyer": ["$$", "#2e7d32"], "trap": ["☠", "#4a3a30"], "house": ["⌂", "#b0784a"], "nest": ["⌖", "#5a7a3a"], "backdoor": ["▣", "#8a6a4a"], "agency": ["A", "#1f8a8a"]
 };
 const ICON_NAMES = {
     "24h": "Tienda 24H", "super": "Supermercado", "jewel": "Joyería", "bank": "Banco",
     "guns": "Armería", "police": "Policía", "hospital": "Hospital", "atm": "Cajero automático",
-    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar", "amigo": "¿Quién será? (alguien dormido en la calle)", "nest": "Mirador de francotirador"
+    "gas": "Gasolinera", "prop": "Propiedad (dorada si es tuya)", "mission": "Objetivo del golpe", "club18": "Cabaret Flamingo Rosa (+18)", "buyer": "Comprador (vende joyas y mercancía)", "trap": "Casa de la pandilla (mercancía)", "house": "Casa que se puede robar", "nest": "Mirador de francotirador", "backdoor": "Puerta trasera de una tienda (ganzúa o patada)", "agency": "Agencia de autos (compra tu auto)"
 };
 
 const SHIRTS = [0xe6ad37, 0xd84e4e, 0x4185d8, 0x42a477, 0x9c69c9, 0xe58b39, 0xf0f0f0, 0xb64b75, 0x2e2e3a];
@@ -152,7 +152,8 @@ const inv = {
     reserve: { pistol: 48, smg: 0, rifle: 0, shotgun: 0, sniper: 0 },
     grenades: 0,
     medkits: 1,
-    bombs: 0
+    bombs: 0,
+    melee: { bat: false, knife: false, machete: false }
 };
 
 // ---------- UTILIDADES ----------
@@ -890,6 +891,18 @@ function pointBlocked(x, z, y) {
 
 // Bala contra un auto: caja girada con la forma real (carrocería + cabina), no la caja grande
 const _carBox = { minX: 0, maxX: 0, minY: 0, shootY: 0, minZ: 0, maxZ: 0 };
+// Escalones, andenes y porches de los edificios de Blender: se pisan (y no se traspasan)
+const platGrid = new Map();
+function addStep(minX, maxX, minZ, maxZ, y0) {
+    const p = { minX, maxX, minZ, maxZ, y0 };
+    for (let cx = Math.floor(minX / 16); cx <= Math.floor(maxX / 16); cx++)
+        for (let cz = Math.floor(minZ / 16); cz <= Math.floor(maxZ / 16); cz++) {
+            const k = cx + "," + cz;
+            if (!platGrid.has(k)) platGrid.set(k, []);
+            platGrid.get(k).push(p);
+        }
+    return p;
+}
 function rayCar(o, d, car) {
     const h = car.heading, co = Math.cos(h), si = Math.sin(h);
     const wx = o.x - car.x, wz = o.z - car.z;
@@ -985,6 +998,11 @@ function floorHeight(x, z, y) {
         if (x > h.minX && x < h.maxX && z > h.minZ && z < h.maxZ) { inHole = true; break; }
     }
     if (!inHole && 0 <= y + 0.75) best = 0;
+    const cell = platGrid.get(Math.floor(x / 16) + "," + Math.floor(z / 16));
+    if (cell) for (const p of cell) {
+        if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
+        if (p.y0 <= y + 0.75 && p.y0 > best) best = p.y0;
+    }
     for (const p of platforms) {
         if (x < p.minX || x > p.maxX || z < p.minZ || z > p.maxZ) continue;
         let top = p.y0;
@@ -2947,6 +2965,28 @@ function genteAccessories(o, P) {
     return parts;
 }
 
+// Color distinto de playera para cada peatón (cambia el tono solo de la ropa de arriba)
+const TINT_HUES = [0, 1.05, 2.1, 3.15, 4.2, 5.25, 0.55, 2.6];
+const tintCache = new Map();
+function genteTint(base, ti) {
+    let cache = tintCache.get(base);
+    if (!cache) { cache = {}; tintCache.set(base, cache); }
+    if (cache[ti]) return cache[ti];
+    const m = base.clone();
+    const hue = TINT_HUES[ti % TINT_HUES.length], bri = [1, 0.82, 1.12, 0.7][Math.floor(ti / TINT_HUES.length) % 4];
+    m.onBeforeCompile = (sh) => {
+        sh.uniforms.uHue = { value: hue };
+        sh.uniforms.uBri = { value: bri };
+        sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\nvarying float vTop;")
+            .replace("#include <begin_vertex>", "#include <begin_vertex>\nvTop = smoothstep(0.98, 1.1, position.y);");
+        sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\nvarying float vTop; uniform float uHue; uniform float uBri;\nvec3 hueRot(vec3 c, float a){ const vec3 k = vec3(0.57735); float ca = cos(a); return c * ca + cross(k, c) * sin(a) + k * dot(k, c) * (1.0 - ca); }")
+            .replace("#include <map_fragment>", "#include <map_fragment>\n{ vec3 c = diffuseColor.rgb; float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b)); float sat = (mx - mn) / (mx + 1e-4); vec3 r = clamp(hueRot(c, uHue) * uBri, 0.0, 1.0); diffuseColor.rgb = mix(c, r, vTop * smoothstep(0.06, 0.25, sat)); }");
+    };
+    m.customProgramCacheKey = () => "genteTint";
+    cache[ti] = m;
+    return m;
+}
+
 function buildHumanGente(o) {
     const key = pickPerson(o);
     const P = GENTE[key];
@@ -2979,6 +3019,8 @@ function buildHumanGente(o) {
             mt.color.setHex(o.clubTint);
             mt.roughness = 0.3; mt.metalness = 0.35;
             if (mt.map) mt.color.multiplyScalar(1.6);
+        } else if (o.tint !== undefined && /suit/i.test(part.name)) {
+            mt = genteTint(part.mat, o.tint);
         }
         const m = new THREE.SkinnedMesh(part.geo, mt);
         m.castShadow = true;
@@ -3486,6 +3528,8 @@ function createModelBuilding(o) {
     const [mw, md, mh] = EDIF_DIMS[type];
     const color = new THREE.Color(o.color || 0xd9d2c4).lerp(new THREE.Color(0xffffff), 0.35).getHex();
     EDIF.placed.push({ type, x, z, rot, color, acc: signColor || MIAMI_ACCENTS[k % MIAMI_ACCENTS.length], sx: w / mw, sy: h / mh, sz: d / md });
+    addEdifExtras(type, mw, md, x, z, rot, w / mw, h / mh, d / md);
+    o.modelType = type; o.msx = w / mw;
     const g = new THREE.Group();
     if (o.sign) {
         const sy = Math.min(h - 1.2, 6.2);
@@ -3860,10 +3904,84 @@ function placeEdif(type, x, z, rot) {
         return;
     }
     EDIF.placed.push({ type, x, z, rot, color, acc });
+    addEdifExtras(type, w, d, x, z, rot);
     const odd = rot % 2 === 1;
     const hw = (odd ? d : w) / 2, hd = (odd ? w : d) / 2;
     addCollider(x - hw, x + hw, z - hd, z + hd, h);
     footprints.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd, color: type === "bodega" ? "#b0a99a" : "#d9c9bd" });
+}
+
+// Lo que sobresale de cada modelo (andenes de carga, escalones, porches, columnas)
+// se convierte en cajas de colisión. Se calcula una vez por modelo.
+function edifExtraBoxes(type, W, D) {
+    const T = EDIF.types[type];
+    if (!T) return [];
+    if (T.extra) return T.extra;
+    const C = 0.5, M = 8;
+    const x0 = -W / 2 - M, z0 = -D / 2 - M;
+    const nx = Math.ceil((W + 2 * M) / C), nz = Math.ceil((D + 2 * M) / C);
+    const hgt = new Float32Array(nx * nz);
+    const inside = (x, z) => Math.abs(x) < W / 2 + 0.1 && Math.abs(z) < D / 2 + 0.1;
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+    for (const part of T.parts) {
+        const pos = part.geo.attributes.position, idx = part.geo.index;
+        const n = idx ? idx.count : pos.count;
+        for (let t = 0; t < n; t += 3) {
+            const i0 = idx ? idx.getX(t) : t, i1 = idx ? idx.getX(t + 1) : t + 1, i2 = idx ? idx.getX(t + 2) : t + 2;
+            a.fromBufferAttribute(pos, i0); b.fromBufferAttribute(pos, i1); c.fromBufferAttribute(pos, i2);
+            const minY = Math.min(a.y, b.y, c.y), maxY = Math.max(a.y, b.y, c.y);
+            if (minY > 1.9 || maxY < 0.3) continue;   // lo que está arriba de la cabeza o pegado al piso no estorba
+            const mnx = Math.min(a.x, b.x, c.x), mxx = Math.max(a.x, b.x, c.x);
+            const mnz = Math.min(a.z, b.z, c.z), mxz = Math.max(a.z, b.z, c.z);
+            if (inside(mnx, mnz) && inside(mxx, mxz)) continue;
+            const top = Math.min(maxY, 4);
+            for (let ix = Math.max(0, Math.floor((mnx - x0) / C)); ix <= Math.min(nx - 1, Math.floor((mxx - x0) / C)); ix++) {
+                for (let iz = Math.max(0, Math.floor((mnz - z0) / C)); iz <= Math.min(nz - 1, Math.floor((mxz - z0) / C)); iz++) {
+                    const cx = x0 + (ix + 0.5) * C, cz = z0 + (iz + 0.5) * C;
+                    if (inside(cx, cz)) continue;
+                    const k = iz * nx + ix;
+                    if (top > hgt[k]) hgt[k] = top;
+                }
+            }
+        }
+    }
+    // celdas iguales -> rectángulos
+    const q = (h) => Math.round(h * 4) / 4;
+    const used = new Uint8Array(nx * nz), out = [];
+    for (let iz = 0; iz < nz; iz++) {
+        for (let ix = 0; ix < nx; ix++) {
+            const k = iz * nx + ix;
+            if (used[k] || hgt[k] < 0.3) continue;
+            const h = q(hgt[k]);
+            let ex = ix;
+            while (ex + 1 < nx && !used[iz * nx + ex + 1] && hgt[iz * nx + ex + 1] >= 0.3 && q(hgt[iz * nx + ex + 1]) === h) ex++;
+            let ez = iz;
+            outer: while (ez + 1 < nz) {
+                for (let j = ix; j <= ex; j++) { const kk = (ez + 1) * nx + j; if (used[kk] || hgt[kk] < 0.3 || q(hgt[kk]) !== h) break outer; }
+                ez++;
+            }
+            for (let zz = iz; zz <= ez; zz++) for (let j = ix; j <= ex; j++) used[zz * nx + j] = 1;
+            out.push({ minX: x0 + ix * C, maxX: x0 + (ex + 1) * C, minZ: z0 + iz * C, maxZ: z0 + (ez + 1) * C, h });
+        }
+    }
+    T.extra = out;
+    return out;
+}
+function addEdifExtras(type, W, D, x, z, rot, sx, sy, sz) {
+    if (!EDIF) return;
+    sx = sx || 1; sy = sy || 1; sz = sz || 1;
+    const th = rot * Math.PI / 2, co = Math.round(Math.cos(th)), si = Math.round(Math.sin(th));
+    for (const r of edifExtraBoxes(type, W, D)) {
+        const xs = [r.minX * sx, r.maxX * sx], zs = [r.minZ * sz, r.maxZ * sz];
+        let mnx = 1e9, mxx = -1e9, mnz = 1e9, mxz = -1e9;
+        for (const lx of xs) for (const lz of zs) {
+            const wx = x + lx * co + lz * si, wz = z - lx * si + lz * co;
+            mnx = Math.min(mnx, wx); mxx = Math.max(mxx, wx); mnz = Math.min(mnz, wz); mxz = Math.max(mxz, wz);
+        }
+        const h = r.h * sy;
+        if (h > 0.55) addCollider(mnx, mxx, mnz, mxz, h);
+        if (h < 2.2) addStep(mnx, mxx, mnz, mxz, h);
+    }
 }
 
 // Rascacielos por partes: base + tramos de 5 pisos (17.5 m) + corona
@@ -3889,6 +4007,7 @@ function placeTower(kind, x, z, rot, hTarget, sc) {
     }
     const add = (part, y) => EDIF.placed.push({ type: kind + "_" + part, x, z, rot, color, acc, y, sc });
     add("base", 0);
+    addEdifExtras(kind + "_base", tw, td, x, z, rot, sc, 1, sc);
     for (let i = 0; i < n; i++) add("seg", bh + i * TOWER_SEG);
     add("top", bh + n * TOWER_SEG);
     const odd = rot % 2 === 1;
@@ -4041,7 +4160,13 @@ function createShop(spec) {
     const segC = (ih + DW / 2) / 2;
     box(-(w / 2 - t / 2), h / 2, 0, t, h, d, wallMat, true, h);
     box((w / 2 - t / 2), h / 2, 0, t, h, d, wallMat, true, h);
-    box(0, h / 2, -(d / 2 - t / 2), w - 2 * t, h, t, wallMat, true, h);
+    if (cfg && (type === "24h" || type === "super" || type === "jewel" || type === "gas")) {
+        // pared de atrás con la puerta de servicio
+        const bx = backDoorX(type, w, t, mir), BW = 1.2, a0 = -(w / 2 - t), a1 = bx - BW / 2, b0 = bx + BW / 2, b1 = w / 2 - t;
+        box((a0 + a1) / 2, h / 2, -(d / 2 - t / 2), a1 - a0, h, t, wallMat, true, h);
+        box((b0 + b1) / 2, h / 2, -(d / 2 - t / 2), b1 - b0, h, t, wallMat, true, h);
+        box(bx, (2.4 + h) / 2, -(d / 2 - t / 2), BW, h - 2.4, t, wallMat, false);
+    } else box(0, h / 2, -(d / 2 - t / 2), w - 2 * t, h, t, wallMat, true, h);
     // frente: con ventanas de verdad (se ve el interior de la tienda) si hay espacio
     const hasWin = segW > 2.5;
     for (const sx of [-segC, segC]) {
@@ -4200,7 +4325,12 @@ function createShop(spec) {
         // paredes por dentro
         box(-ix, hi / 2, 0, 0.04, hi, idd, lin, false);
         box(ix, hi / 2, 0, 0.04, hi, idd, lin, false);
-        box(0, hi / 2, -iz, iw, hi, 0.04, lin, false);
+        // (con hueco si la tienda tiene puerta de servicio atrás)
+        const hasBD = cfg && (type === "24h" || type === "super" || type === "jewel" || type === "gas");
+        const bdx = hasBD ? backDoorX(type, w, t, mir) : 0;
+        const backSeg = (fn) => { if (!hasBD) fn(-iw / 2, iw / 2); else { fn(-iw / 2, bdx - 0.62); fn(bdx + 0.62, iw / 2); } };
+        backSeg((a, b) => box((a + b) / 2, hi / 2, -iz, b - a, hi, 0.04, lin, false));
+        if (hasBD) box(bdx, (2.45 + hi) / 2, -iz, 1.24, hi - 2.45, 0.04, lin, false);
         if (fseg > 0.3) for (const s of [-1, 1]) {
             const cx = s * (DW / 2 + fseg / 2);
             if (!hasWin) { box(cx, hi / 2, iz, fseg, hi, 0.04, lin, false); continue; }
@@ -4213,7 +4343,7 @@ function createShop(spec) {
         const wh = type === "jewel" ? 1.0 : 1.15;
         box(-ix + 0.04, wh / 2, 0, 0.05, wh, idd - 0.1, wain, false);
         box(ix - 0.04, wh / 2, 0, 0.05, wh, idd - 0.1, wain, false);
-        box(0, wh / 2, -iz + 0.04, iw - 0.1, wh, 0.05, wain, false);
+        backSeg((a, b) => box((a + b) / 2, wh / 2, -iz + 0.04, b - a - 0.1, wh, 0.05, wain, false));
         const dp = [], ep = [];
         const trim = type === "jewel" ? 0xc9a24a : 0x2a2b2f;
         // remate del lambrín y zoclo
@@ -4221,8 +4351,10 @@ function createShop(spec) {
             dp.push(P(UNIT_BOX, trim, s * (ix - 0.07), wh + 0.03, 0, 0, 0, 0, 0.06, 0.06, idd - 0.1));
             dp.push(P(UNIT_BOX, 0x1d1e21, s * (ix - 0.07), 0.07, 0, 0, 0, 0, 0.07, 0.14, idd - 0.1));
         }
-        dp.push(P(UNIT_BOX, trim, 0, wh + 0.03, -iz + 0.07, 0, 0, 0, iw - 0.1, 0.06, 0.06));
-        dp.push(P(UNIT_BOX, 0x1d1e21, 0, 0.07, -iz + 0.07, 0, 0, 0, iw - 0.1, 0.14, 0.07));
+        backSeg((a, b) => {
+            dp.push(P(UNIT_BOX, trim, (a + b) / 2, wh + 0.03, -iz + 0.07, 0, 0, 0, b - a - 0.1, 0.06, 0.06));
+            dp.push(P(UNIT_BOX, 0x1d1e21, (a + b) / 2, 0.07, -iz + 0.07, 0, 0, 0, b - a - 0.1, 0.14, 0.07));
+        });
         // plafón: rejilla y paneles LED
         for (let xx = -iw / 2 + 1.2; xx < iw / 2; xx += 1.2) dp.push(P(UNIT_BOX, 0xbfc2c6, xx, hi - 0.11, 0, 0, 0, 0, 0.04, 0.02, idd));
         for (let zz = -idd / 2 + 1.2; zz < idd / 2; zz += 1.2) dp.push(P(UNIT_BOX, 0xbfc2c6, 0, hi - 0.11, zz, 0, 0, 0, iw, 0.02, 0.04));
@@ -4389,7 +4521,9 @@ function createShop(spec) {
         npcAt("shop", 8 * M, 3);
         shop.regPos = L2W(10 * M, -4.2);
     } else if (type === "jewel") {
-        counter(0, -3.4, w - 2 * t);
+        // el mostrador deja un paso junto al cuarto de atrás (antes lo tapaba todo)
+        const ixj = w / 2 - t, xij = ixj - 6;
+        counter((-ixj + xij - 1.7) / 2, -3.4, xij - 1.7 + ixj);
         register(-2, -3.4);
         for (const c of [[-7.5, 3, 1.6, 4.5], [7.5, 3, 1.6, 4.5], [-3.4, 5.2, 2.6, 1.4],
             [3.4, 5.2, 2.6, 1.4], [-10.3, -0.4, 1.3, 3.6], [10.3, -0.4, 1.3, 3.6]]) {
@@ -4397,7 +4531,7 @@ function createShop(spec) {
         }
         shop.cashiers.push(npcAt("shop", 0, -5.4, { shirt: 0x5e347d }));
         npcAt("guard", -6, -5.4);
-        for (const px of [-w / 2 + 1.2, w / 2 - 1.2]) g.add(furniturePlant(px, 0, -d / 2 + 1.2, 0.9));
+        g.add(furniturePlant(-w / 2 + 1.2, 0, -d / 2 + 1.2, 0.9));
         for (const lx of [-6, 0, 6]) { const l = furnitureLamp(lx, hi - 0.1, 2); g.add(l); }
         npcAt("shop", 0, 1.8);
         shop.regPos = L2W(0, -1.7);
@@ -4956,65 +5090,152 @@ function createBankExtras(shop, staffAt, wb, steel, dark, goldM, cashM, concrete
 // ---------- miradores para francotiradores cerca del banco ----------
 // Andamios de 11 m con costales de arena: desde arriba cuidas la entrada mientras tu banda roba.
 function createSniperNests() {
-    const H = 11;
-    for (const [x, z, ry] of [[-70, -5, -0.6], [-10, -5, 0.6]]) {
-        const parts = [], pole = 0x8a8f96, wood = 0x9a7650;
-        for (const [ox, oz] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) parts.push(P(UNIT_CYL, pole, x + ox, H / 2, z + oz, 0, 0, 0, 0.06, H, 0.06));
-        for (let y = 2; y < H; y += 2.2) {
-            for (const [ox, oz, w, d] of [[0, -1.5, 3, 0.06], [0, 1.5, 3, 0.06], [-1.5, 0, 0.06, 3], [1.5, 0, 0.06, 3]]) parts.push(P(UNIT_BOX, pole, x + ox, y, z + oz, 0, 0, 0, w, 0.06, d));
-            parts.push(P(UNIT_BOX, pole, x, y + 1.1, z - 1.5, 0, 0, 0.62, 3.6, 0.05, 0.05));
-            parts.push(P(UNIT_BOX, pole, x - 1.5, y + 1.1, z, 0.62, 0, 0, 0.05, 0.05, 3.6));
+    // Dos edificios de oficinas enfrente del banco: entras, tomas el elevador y en la azotea
+    // hay un puesto de francotirador con vista a la entrada del banco.
+    SNIPER_BLDGS.length = 0;
+    for (const [x, z, name, h0] of [[-57, 23, "TORRE ATLÁNTICO", 19], [-23, 23, "EDIFICIO SOL", 16]]) {
+        let h = h0;
+        const w = 20, d = 17, rot = 2;
+        const ob = { x, z, w, d, h, rot, color: name.includes("SOL") ? 0xe9c9a5 : 0x9fd3e6, signColor: 0x1b2a4a, name, mapColor: "#c9b8e8", style: 1, sign: true };
+        createSolidBuilding(ob);
+        if (EDIF && EDIF.placed.length) EDIF.placed[EDIF.placed.length - 1].noRoof = true;
+        // altura real de la azotea del modelo
+        let hr = h;
+        if (ob.modelType && EDIF.types[ob.modelType]) {
+            const RR = EDIF.types[ob.modelType].roof, ys = ["a", "b", "d", "e", "c"].filter((k) => RR[k] && RR[k].flat).map((k) => RR[k].y);
+            if (ys.length) hr = Math.min(...ys) * (h / EDIF_DIMS[ob.modelType][2]);
         }
-        parts.push(P(UNIT_BOX, wood, x, H - 0.08, z, 0, 0, 0, 3.4, 0.16, 3.4));
-        // escalera (lado de la calle)
-        for (const sx of [-0.3, 0.3]) parts.push(P(UNIT_BOX, 0xd0a020, x + sx, H / 2, z + 1.75, 0, 0, 0, 0.06, H, 0.06));
-        for (let y = 0.4; y < H; y += 0.35) parts.push(P(UNIT_BOX, 0xd0a020, x, y, z + 1.75, 0, 0, 0, 0.6, 0.04, 0.04));
-        // costales de arena alrededor (con hueco para la escalera)
-        for (let i = 0; i < 6; i++) {
-            const t = -1.4 + i * 0.56;
-            parts.push(P(UNIT_SPH, 0xb9a37a, x + t, H + 0.18, z - 1.45, 0, 0, 0, 0.3, 0.17, 0.2));
-            parts.push(P(UNIT_SPH, 0xb9a37a, x + t + 0.28, H + 0.48, z - 1.45, 0, 0, 0, 0.3, 0.17, 0.2));
-            parts.push(P(UNIT_SPH, 0xb9a37a, x - 1.45, H + 0.18, z + t, 0, 0, 0, 0.2, 0.17, 0.3));
-            parts.push(P(UNIT_SPH, 0xb9a37a, x + 1.45, H + 0.18, z + t, 0, 0, 0, 0.2, 0.17, 0.3));
-        }
-        // caja del rifle
-        parts.push(P(UNIT_BOX, 0x3d4a2f, x + 0.6, H + 0.15, z + 0.4, 0, 0.3, 0, 1.3, 0.25, 0.4));
-        parts.push(P(UNIT_BOX, 0xd0a020, x + 0.6, H + 0.28, z + 0.4, 0, 0.3, 0, 0.3, 0.02, 0.1));
+        // el bloque del edificio llega justo a la azotea (si no, te empuja al pararte arriba)
+        for (const c of colliders) if (Math.abs(c.maxY - h0) < 0.01 && c.maxX - c.minX > w * 0.8 && Math.abs((c.minX + c.maxX) / 2 - x) < 0.5 && Math.abs((c.minZ + c.maxZ) / 2 - z) < 0.5) { c.maxY = hr; c.shootY = hr; }
+        h = hr;
+        // entrada: puerta de vidrio con toldo (mira hacia el banco, a -z)
+        const fz = z - d / 2;
+        const parts = [];
+        parts.push(P(UNIT_BOX, 0x2a3540, x, 1.35, fz - 0.06, 0, 0, 0, 2.6, 2.7, 0.08));
+        parts.push(P(UNIT_BOX, 0x9fc6d6, x - 0.62, 1.3, fz - 0.11, 0, 0, 0, 1.15, 2.5, 0.03));
+        parts.push(P(UNIT_BOX, 0x9fc6d6, x + 0.62, 1.3, fz - 0.11, 0, 0, 0, 1.15, 2.5, 0.03));
+        parts.push(P(UNIT_BOX, 0xc0c4c8, x, 1.3, fz - 0.13, 0, 0, 0, 0.06, 2.5, 0.04));
+        parts.push(P(UNIT_BOX, 0x1b2a4a, x, 3.0, fz - 1.0, 0.12, 0, 0, 4.2, 0.14, 2.0));
         const m = new THREE.Mesh(mergeParts(parts), vcMat);
-        m.castShadow = true;
         scene.add(m);
-        addCollider(x - 1.6, x + 1.6, z - 1.6, z + 1.6, H, { shoot: false });
-        platforms.push({ minX: x - 1.7, maxX: x + 1.7, minZ: z - 1.7, maxZ: z + 1.7, y0: H });
-        addCollider(x - 1.7, x + 1.7, z - 1.75, z - 1.25, H + 0.65, { minY: H, shootY: H + 0.65 });
-        addCollider(x - 1.75, x - 1.25, z - 1.7, z + 1.7, H + 0.4, { minY: H, shootY: H + 0.4 });
-        addCollider(x + 1.25, x + 1.75, z - 1.7, z + 1.7, H + 0.4, { minY: H, shootY: H + 0.4 });
-        mapIcons.push({ x, z, type: "nest" });
-        const nest = { x, z, H, takenAt: -999 };
+        cullables.push(m);
+        const lt = makeLetters("OFICINAS", { height: 0.32, maxWidth: 3, color: 0xffffff, font: "black", depth: 0.03 });
+        lt.position.set(x, 3.25, fz - 2.0); lt.rotation.y = Math.PI;
+        scene.add(lt);
+        // azotea: piso, pretil, cuarto del elevador, costales y la caja del rifle
+        const hw = w / 2, hd = d / 2;
+        addStep(x - hw + 0.2, x + hw - 0.2, z - hd + 0.2, z + hd - 0.2, h);
+        const roof = [];
+        const par = 0x8a8e94;
+        roof.push(P(UNIT_BOX, par, x, h + 0.55, z - hd + 0.15, 0, 0, 0, w, 1.1, 0.3));
+        roof.push(P(UNIT_BOX, par, x, h + 0.55, z + hd - 0.15, 0, 0, 0, w, 1.1, 0.3));
+        roof.push(P(UNIT_BOX, par, x - hw + 0.15, h + 0.55, z, 0, 0, 0, 0.3, 1.1, d));
+        roof.push(P(UNIT_BOX, par, x + hw - 0.15, h + 0.55, z, 0, 0, 0, 0.3, 1.1, d));
+        addCollider(x - hw, x + hw, z - hd, z - hd + 0.3, h + 1.1, { minY: h, shootY: h + 1.1 });
+        addCollider(x - hw, x + hw, z + hd - 0.3, z + hd, h + 1.1, { minY: h, shootY: h + 1.1 });
+        addCollider(x - hw, x - hw + 0.3, z - hd, z + hd, h + 1.1, { minY: h, shootY: h + 1.1 });
+        addCollider(x + hw - 0.3, x + hw, z - hd, z + hd, h + 1.1, { minY: h, shootY: h + 1.1 });
+        // cuarto del elevador (en la parte de atrás)
+        const ex = x + 4, ez = z + hd - 2.4;
+        roof.push(P(UNIT_BOX, 0xd9d6cf, ex, h + 1.6, ez, 0, 0, 0, 3.4, 3.2, 3.2));
+        roof.push(P(UNIT_BOX, 0x5a606a, ex, h + 1.2, ez - 1.62, 0, 0, 0, 1.4, 2.3, 0.06));
+        roof.push(P(UNIT_BOX, 0xffd23f, ex + 1.0, h + 1.6, ez - 1.63, 0, 0, 0, 0.16, 0.24, 0.03));
+        addCollider(ex - 1.7, ex + 1.7, ez - 1.6, ez + 1.6, h + 3.2, { minY: h });
+        // tinacos y antena para que se vea como azotea de verdad
+        roof.push(P(UNIT_CYL, 0x222222, x - 6, h + 1.0, z + hd - 2.2, 0, 0, 0, 0.75, 1.6, 0.75));
+        roof.push(P(UNIT_CYL, 0x222222, x - 4.2, h + 1.0, z + hd - 2.2, 0, 0, 0, 0.75, 1.6, 0.75));
+        addCollider(x - 7, x - 3.4, z + hd - 3, z + hd - 1.4, h + 1.8, { minY: h });
+        roof.push(P(UNIT_BOX, 0x9aa0a6, x - 7.5, h + 0.5, z - 1, 0, 0, 0, 1.6, 1.0, 1.1));
+        // puesto de tiro: costales junto al pretil que da al banco
+        for (let i = 0; i < 7; i++) {
+            const t = -3 + i * 1.0;
+            roof.push(P(UNIT_SPH, 0xb9a37a, x + t, h + 1.25, z - hd + 0.45, 0, 0, 0, 0.5, 0.2, 0.3));
+        }
+        roof.push(P(UNIT_BOX, 0x3d4a2f, x + 2.2, h + 0.2, z - hd + 1.6, 0, 0.4, 0, 1.3, 0.3, 0.45));
+        roof.push(P(UNIT_BOX, 0xd0a020, x + 2.2, h + 0.36, z - hd + 1.6, 0, 0.4, 0, 0.3, 0.02, 0.1));
+        const rm = new THREE.Mesh(mergeParts(roof), vcMat);
+        rm.castShadow = true;
+        scene.add(rm);
+        cullables.push(rm);
+        const B = { x, z, h, name, door: v3(x, 0, fz - 1.4), roofSpot: v3(ex, h + 0.05, ez - 2.4), crate: v3(x + 2.2, h, z - hd + 1.6), takenAt: -999 };
+        SNIPER_BLDGS.push(B);
+        mapIcons.push({ x, z: fz - 1, type: "nest" });
         interactables.push({
-            pos: v3(x, 0, z + 2.6), r: 1.8,
-            prompt: () => "E: subir al mirador de francotirador",
-            use: () => { player.position.set(x, H + 0.05, z + 0.6); velocityY = 0; mechClick(900, 0.2); }
+            pos: B.door, r: 2.0,
+            prompt: () => "E: Entrar y subir en el elevador a la azotea (puesto de francotirador)",
+            use: () => rideElevator(B, true)
         });
         interactables.push({
-            pos: v3(x, 0, z + 1.1), y: H, r: 1.0,
-            prompt: () => "E: bajar del mirador",
-            use: () => { player.position.set(x, 0, z + 2.9); velocityY = 0; }
+            pos: v3(ex, 0, ez - 2.2), y: h, r: 1.6,
+            prompt: () => "E: Bajar en el elevador",
+            use: () => rideElevator(B, false)
         });
         interactables.push({
-            pos: v3(x + 0.6, 0, z + 0.2), y: H, r: 1.4,
-            prompt: () => elapsed - nest.takenAt < 120 ? "Ya tomaste lo de esta caja (vuelve en un rato)" : "E: tomar el rifle de francotirador y balas",
+            pos: v3(B.crate.x, 0, B.crate.z + 0.9), y: h, r: 1.6,
+            prompt: () => elapsed - B.takenAt < 120 ? "Ya tomaste lo de esta caja (vuelve en un rato)" : "E: Tomar el rifle de francotirador y balas",
             use: () => {
-                if (elapsed - nest.takenAt < 120) return;
-                nest.takenAt = elapsed;
+                if (elapsed - B.takenAt < 120) return;
+                B.takenAt = elapsed;
                 inv.owned.sniper = true;
                 inv.reserve.sniper = (inv.reserve.sniper || 0) + 20;
                 if (!inv.mag.sniper) inv.mag.sniper = WEAPONS.sniper.mag;
                 mechClick(1500, 0.25); mechClick(2300, 0.25, 0.15);
-                toast("🎯 Rifle de francotirador listo (tecla del arma). Cuida la entrada del banco", 3.5);
+                toast("🎯 Rifle de francotirador listo (tecla 6). Desde aquí cuidas la entrada del banco", 3.5);
                 saveGame();
             }
         });
     }
+}
+const SNIPER_BLDGS = [];
+
+// Elevador: pantalla del elevador con las puertas que se cierran, el piso que va
+// cambiando y la campanita; luego apareces arriba (o abajo).
+let elevator = null;
+function rideElevator(B, up) {
+    if (elevator || dead || vehicle) return;
+    if (!hud.elev) {
+        const e = el("div", "position:absolute;inset:0;display:none;z-index:40;background:#14161a;overflow:hidden;", hud.root || document.body);
+        e.innerHTML = '<div style="position:absolute;inset:8% 22%;background:linear-gradient(#5a6068,#3a3f46);border-radius:6px;box-shadow:inset 0 0 60px rgba(0,0,0,.6)"></div>' +
+            '<div class="ev-l" style="position:absolute;top:12%;bottom:6%;left:24%;width:26%;background:linear-gradient(90deg,#aeb4bb,#d8dde2 60%,#9aa0a6);transition:transform .7s ease-in-out;border-right:2px solid #555"></div>' +
+            '<div class="ev-r" style="position:absolute;top:12%;bottom:6%;right:24%;width:26%;background:linear-gradient(270deg,#aeb4bb,#d8dde2 60%,#9aa0a6);transition:transform .7s ease-in-out;border-left:2px solid #555"></div>' +
+            '<div class="ev-f" style="position:absolute;top:2%;left:50%;transform:translateX(-50%);background:#0a0c0e;color:#ff5a3a;font:bold 42px monospace;padding:4px 22px;border-radius:6px;letter-spacing:4px">PB</div>' +
+            '<div style="position:absolute;bottom:2%;left:50%;transform:translateX(-50%);color:#cfd3d8;font:600 15px sans-serif;opacity:.8">' + "Elevador" + '</div>';
+        hud.elev = e;
+    }
+    const e = hud.elev, L = e.querySelector(".ev-l"), R = e.querySelector(".ev-r"), F = e.querySelector(".ev-f");
+    e.style.display = "block";
+    L.style.transform = "translateX(-100%)"; R.style.transform = "translateX(100%)";
+    F.textContent = up ? "PB" : "AZ";
+    uiOpen = true;
+    elevator = { B, up, t: 0 };
+    holster();
+    doorSound(true);
+    const floors = Math.max(3, Math.round(B.h / 3.4));
+    setTimeout(() => { L.style.transform = "translateX(0)"; R.style.transform = "translateX(0)"; doorSound(false); }, 350);
+    // sube (o baja) piso por piso
+    for (let i = 1; i <= floors; i++) {
+        setTimeout(() => {
+            const f = up ? i : floors - i;
+            F.textContent = f === 0 ? "PB" : (f === floors ? "AZ" : String(f));
+            tone(up ? 180 + i * 4 : 220 - i * 4, 0.25, 0.015, "sine");
+        }, 900 + i * 320);
+    }
+    const tEnd = 900 + floors * 320 + 300;
+    setTimeout(() => {
+        tone(1318, 0.5, 0.08, "sine"); tone(1046, 0.7, 0.06, "sine", 0.18);   // ¡ding!
+        if (up) { player.position.copy(B.roofSpot); yaw = 0; }        // de frente al banco
+        else { player.position.copy(B.door); player.position.z -= 0.8; yaw = 0; }
+        pitch = up ? -0.08 : 0;
+        velocityY = 0;
+        L.style.transform = "translateX(-100%)"; R.style.transform = "translateX(100%)";
+        doorSound(true);
+    }, tEnd);
+    setTimeout(() => {
+        e.style.display = "none";
+        uiOpen = false;
+        elevator = null;
+        if (up) toast("🏢 Azotea de " + B.name + " · toma el rifle de la caja y vigila la entrada del banco", 3.5);
+    }, tEnd + 650);
 }
 
 // ---------- el taladro de la bóveda (silencioso, pero se atora) ----------
@@ -5200,6 +5421,29 @@ function carGroupMat(group, src) {
     carGroupMats[group] = m;
     return m;
 }
+// Triángulos de una malla cuyo centro cae en una zona (para separar cada rueda)
+function subsetGeo(geo, test) {
+    const pos = geo.attributes.position, nor = geo.attributes.normal, col = geo.attributes.color, idx = geo.index;
+    const n = idx ? idx.count : pos.count;
+    const P = [], N = [], C = [];
+    for (let t = 0; t < n; t += 3) {
+        const ii = [0, 1, 2].map((k) => idx ? idx.getX(t + k) : t + k);
+        const cx = (pos.getX(ii[0]) + pos.getX(ii[1]) + pos.getX(ii[2])) / 3;
+        const cz = (pos.getZ(ii[0]) + pos.getZ(ii[1]) + pos.getZ(ii[2])) / 3;
+        if (!test(cx, cz)) continue;
+        for (const i of ii) {
+            P.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+            if (nor) N.push(nor.getX(i), nor.getY(i), nor.getZ(i));
+            if (col) C.push(col.getX(i), col.getY(i), col.getZ(i));
+        }
+    }
+    if (!P.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(P, 3));
+    if (N.length) g.setAttribute("normal", new THREE.Float32BufferAttribute(N, 3));
+    if (C.length) g.setAttribute("color", new THREE.Float32BufferAttribute(C, 3));
+    return g;
+}
 const autosReady = (async () => {
     try {
         const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
@@ -5210,10 +5454,11 @@ const autosReady = (async () => {
         for (const node of gltf.scene.children) {
             if (!node.name.startsWith("C_")) continue;
             const name = node.name.slice(2);
-            const inv = node.matrixWorld.clone().invert(), buckets = {};
+            const inv = node.matrixWorld.clone().invert(), buckets = {}, wheelSrc = { llanta: [], rin: [] };
             node.traverse((m) => {
                 if (!m.isMesh) return;
                 const role = (m.material.name || "").replace("car_", "");
+                const isWheel = role === "llanta" || role === "rin";
                 const group = CAR_GROUP[role] || "mate";
                 const geo = m.geometry.clone();
                 geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
@@ -5229,9 +5474,31 @@ const autosReady = (async () => {
                     for (let i = 0; i < n; i++) { col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b; }
                     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
                 }
+                if (isWheel) { wheelSrc[role].push(geo); return; }
                 (buckets[group] = buckets[group] || { geos: [], src: m.material, lights: [] }).geos.push(geo);
             });
             const parts = [];
+            // ruedas aparte: una pieza quieta (de lejos) y cuatro que giran (de cerca)
+            let wheels = null;
+            if (wheelSrc.llanta.length) {
+                const tireAll = wheelSrc.llanta.length > 1 ? mergeGeometries(wheelSrc.llanta) : wheelSrc.llanta[0];
+                const rimAll = wheelSrc.rin.length ? (wheelSrc.rin.length > 1 ? mergeGeometries(wheelSrc.rin) : wheelSrc.rin[0]) : null;
+                const stat = rimAll ? mergeGeometries([tireAll, rimAll]) : tireAll;
+                stat.computeBoundingSphere();
+                parts.push({ geo: stat, mat: carGroupMat("mate"), role: "ruedas" });
+                wheels = [];
+                for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+                    const inQ = (x, z) => Math.sign(x || 1e-6) === sx && Math.sign(z || 1e-6) === sz;
+                    const tire = subsetGeo(tireAll, inQ), rim = rimAll ? subsetGeo(rimAll, inQ) : null;
+                    if (!tire) continue;
+                    tire.computeBoundingBox();
+                    const bb = tire.boundingBox, ctr = new THREE.Vector3();
+                    bb.getCenter(ctr);
+                    tire.translate(-ctr.x, -ctr.y, -ctr.z);
+                    if (rim) rim.translate(-ctr.x, -ctr.y, -ctr.z);
+                    wheels.push({ ctr, tire, rim, front: ctr.z < 0, r: Math.max(0.2, (bb.max.y - bb.min.y) / 2) });
+                }
+            }
             for (const group in buckets) {
                 const bk = buckets[group];
                 const geo = bk.geos.length > 1 ? mergeGeometries(bk.geos) : bk.geos[0];
@@ -5249,7 +5516,7 @@ const autosReady = (async () => {
                 info.seats = info.seatList.length;
             }
             if (ex.L) { info.hl = ex.L / 2; info.hw = ex.W / 2 + 0.05; }
-            models[name] = { parts, info };
+            models[name] = { parts, info, wheels };
         }
         if (models.sedan) AUTOS = models;
     } catch (err) {
@@ -5292,9 +5559,11 @@ function buildCarModel(color, kind, variant, model) {
         m.receiveShadow = part.role === "pintura";
         if (part.role === "luz") m.userData.carLights = true;
         if (part.role === "mate" || part.role === "metal") (car.userData.detail = car.userData.detail || []).push(m);
+        if (part.role === "ruedas") car.userData.wheelStatic = m;
         car.add(m);
     }
     car.userData.model = name;
+    car.userData.wheelDefs = entry.wheels;
     return car;
 }
 
@@ -5521,9 +5790,56 @@ function makeCar(x, z, heading, color, kind, model) {
     return c;
 }
 
+// Ruedas que giran y se voltean al dar vuelta (solo en autos cercanos)
+function updateWheels(c) {
+    const U = c.mesh.userData;
+    if (!U.wheelDefs || !U.wheelStatic) return;
+    const dt = Math.min(0.1, elapsed - (c.wT === undefined ? elapsed : c.wT));
+    c.wT = elapsed;
+    const near = camera && Math.abs(c.x - camera.position.x) + Math.abs(c.z - camera.position.z) < 90 && (Math.abs(c.speed) > 0.05 || U.wheels);
+    if (!near) {
+        if (U.wheels) { U.wheels.visible = false; U.wheelStatic.visible = true; }
+        c.wHead = c.heading;
+        return;
+    }
+    if (!U.wheels) {
+        const g = new THREE.Group(), mm = carGroupMat("mate"), mt = carGroupMat("metal");
+        g.userData.list = [];
+        for (const w of U.wheelDefs) {
+            const steerG = new THREE.Group(), spinG = new THREE.Group();
+            steerG.position.copy(w.ctr);
+            const tm = new THREE.Mesh(w.tire, mm); tm.castShadow = true;
+            spinG.add(tm);
+            if (w.rim) spinG.add(new THREE.Mesh(w.rim, mt));
+            steerG.add(spinG);
+            g.add(steerG);
+            g.userData.list.push({ steerG, spinG, front: w.front, r: w.r });
+        }
+        c.mesh.add(g);
+        U.wheels = g;
+    }
+    U.wheels.visible = true;
+    U.wheelStatic.visible = false;
+    c.wSpin = (c.wSpin || 0) - c.speed * dt / (U.wheelDefs[0].r || 0.35);
+    let st;
+    if (c === vehicle) st = c.steer;
+    else {
+        const turn = dt > 0 ? wrapAngle(c.heading - (c.wHead === undefined ? c.heading : c.wHead)) / dt : 0;
+        st = THREE.MathUtils.clamp(turn * Math.sign(c.speed || 1) * 1.6, -1, 1);
+        c.wSteer = (c.wSteer || 0) + (st - (c.wSteer || 0)) * Math.min(1, dt * 6);
+        st = c.wSteer;
+    }
+    c.wHead = c.heading;
+    for (const w of U.wheels.userData.list) {
+        w.spinG.rotation.x = c.wSpin;
+        w.steerG.rotation.y = w.front ? st * 0.5 : 0;
+    }
+}
+
 function placeCar(c) {
     c.mesh.position.set(c.x, 0, c.z);
     c.mesh.rotation.y = c.heading;
+    updateWheels(c);
     const s = Math.abs(Math.sin(c.heading)), co = Math.abs(Math.cos(c.heading));
     const ex = co * c.hw + s * c.hl, ez = s * c.hw + co * c.hl;
     c.col.minX = c.x - ex; c.col.maxX = c.x + ex;
@@ -5642,6 +5958,7 @@ function createTraffic() {
                     c.mode = "traffic";
                     c.axis = axis;
                     c.dir = dir;
+                    c.road0 = r; c.lat0 = lane * 2.2;
                     c.max = rr(8, 12);
                     setCarMoving(c, true);
                     addDriver(c, false);
@@ -5708,8 +6025,22 @@ function updateTraffic(dt) {
             c.z += c.dir * c.speed * dt;
             if (c.z > CITY_HALF - 5) c.z = -CITY_HALF + 5; else if (c.z < -CITY_HALF + 5) c.z = CITY_HALF - 5;
         }
+        applyTrafficLane(c);
         placeCar(c);
     }
+}
+// carril del tráfico (se abre para rodear las glorietas) y hacia dónde mira el auto
+function applyTrafficLane(c) {
+    if (c.road0 === undefined) return;
+    const along = c.axis === "x" ? c.x : c.z;
+    const lat = rbLateral(c.axis, c.road0, along, c.lat0);
+    if (c.axis === "x") c.z = c.road0 + lat; else c.x = c.road0 + lat;
+    if (c.px !== undefined) {
+        const dx = c.x - c.px, dz = c.z - c.pz, d2 = dx * dx + dz * dz;
+        if (d2 > 25) c.heading = headingFor(c.axis, c.dir);
+        else if (d2 > 1e-5) c.heading = yawTo(dx, dz);
+    }
+    c.px = c.x; c.pz = c.z;
 }
 
 // ---------- MANEJAR ----------
@@ -5819,7 +6150,13 @@ function updatePlayerCar(dt) {
 
     const nx = c.x - Math.sin(c.heading) * c.speed * dt;
     const nz = c.z - Math.cos(c.heading) * c.speed * dt;
-    if (carBlocked(c, nx, nz)) {
+    let blocked = carBlocked(c, nx, nz);
+    if (blocked && lastCarHit && lastCarHit.carRef) {
+        // pegado a otro auto: si te alejas de él, sí te deja avanzar
+        const o = lastCarHit.carRef;
+        if (Math.hypot(nx - o.x, nz - o.z) > Math.hypot(c.x - o.x, c.z - o.z) + 1e-4 && carBlocked(c, c.x, c.z)) blocked = false;
+    }
+    if (blocked) {
         if (sp > 12) {
             damageCar(c, (sp - 12) * 5);
             if (lastCarHit && lastCarHit.carRef) damageCar(lastCarHit.carRef, (sp - 12) * 6);
@@ -5864,6 +6201,7 @@ function updatePlayerCar(dt) {
     }
 
     placeCar(c);
+    checkPotholes(c);
     player.position.set(c.x, 0, c.z);
     playerMoving = sp > 1;
     if (elapsed - lastMouseT > 1.2 && sp > 3) lookYaw = wrapAngle(lookYaw) * Math.exp(-2.5 * dt);
@@ -6120,18 +6458,20 @@ function createRoadsAndMarks() {
         }
     }
     const dashH = [], dashV = [], zebH = [], zebV = [];
+    const dirtOk = (p) => !isDirtRoad(p[0], p[1]);
     for (const r of ROADS) {
         for (let s = -CITY_HALF + 10; s <= CITY_HALF - 10; s += 12) {
             if (ROADS.some((c) => Math.abs(s - c) < 12)) continue;
-            dashH.push([s, r]);
-            dashV.push([r, s]);
+            if (ROUNDABOUTS.some(([qx, qz]) => (Math.abs(qz - r) < 1 && Math.abs(qx - s) < 16) || (Math.abs(qx - r) < 1 && Math.abs(qz - s) < 16))) continue;
+            if (!isDirtRoad(s, r)) dashH.push([s, r]);
+            if (!isDirtRoad(r, s)) dashV.push([r, s]);
         }
         for (const r2 of ROADS) {
             for (const side of [-1, 1]) {
                 for (let i = 0; i < 7; i++) {
                     const off = -5.4 + i * 1.8;
-                    zebH.push([r + side * 9.2, r2 + off]);
-                    zebV.push([r2 + off, r + side * 9.2]);
+                    if (dirtOk([r + side * 9.2, r2 + off])) zebH.push([r + side * 9.2, r2 + off]);
+                    if (dirtOk([r2 + off, r + side * 9.2])) zebV.push([r2 + off, r + side * 9.2]);
                 }
             }
         }
@@ -6157,7 +6497,7 @@ function createRoadsAndMarks() {
     mk(dashV, new THREE.BoxGeometry(0.2, 0.04, 5), 0xf3d65b, 0.05);
     // líneas blancas a la orilla de cada carril
     const edgeH = [], edgeV = [];
-    for (const r of ROADS) for (const b of BLOCKS) for (const sd of [-1, 1]) { edgeH.push([b, r + sd * 6.3]); edgeV.push([r + sd * 6.3, b]); }
+    for (const r of ROADS) for (const b of BLOCKS) for (const sd of [-1, 1]) { if (!isDirtRoad(b, r)) edgeH.push([b, r + sd * 6.3]); if (!isDirtRoad(r, b)) edgeV.push([r + sd * 6.3, b]); }
     mk(edgeH, new THREE.BoxGeometry(64, 0.03, 0.14), 0xe9e9e4, 0.043);
     mk(edgeV, new THREE.BoxGeometry(0.14, 0.03, 64), 0xe9e9e4, 0.043);
     mk(zebH, new THREE.BoxGeometry(2.6, 0.03, 0.9), 0xf2f2ee, 0.045);
@@ -6165,11 +6505,459 @@ function createRoadsAndMarks() {
     // banquetas con borde
     const curbH = [], curbV = [];
     for (const bx of BLOCKS) for (const bz of BLOCKS) {
-        curbH.push([bx, bz - 32.85], [bx, bz + 32.85]);
-        curbV.push([bx - 32.85, bz], [bx + 32.85, bz]);
+        const fr = FRACCS.find((f) => f.bx === bx && f.bz === bz);
+        if (!fr || fr.axis !== "z") curbH.push([bx, bz - 32.85], [bx, bz + 32.85]);
+        if (!fr || fr.axis !== "x") curbV.push([bx - 32.85, bz], [bx + 32.85, bz]);
     }
     mk(curbH, new THREE.BoxGeometry(66, 0.14, 0.3), 0x9c9a94, 0.07);
     mk(curbV, new THREE.BoxGeometry(0.3, 0.14, 66), 0x9c9a94, 0.07);
+}
+
+
+// =====================================================================
+// CALLES VARIADAS: glorietas, calles de tierra (barrio), calles dañadas
+// (baches) y fraccionamientos con calle empedrada.
+// =====================================================================
+const ROUNDABOUTS = [[160, 240], [-240, 160], [240, -240], [-160, -320], [320, 80], [-320, -160]];
+const RB_R = 3.6;            // radio de la isla
+const FRACCS = [
+    { bx: -360, bz: -360, axis: "x", name: "PRIVADA LAS LOMAS", dirt: true },
+    { bx: -360, bz: 40, axis: "z", name: "FRACC. LOS LAURELES" },
+    { bx: 360, bz: -280, axis: "x", name: "FRACC. JARDINES DEL MAR" },
+    { bx: -200, bz: -360, axis: "z", name: "PRIVADA BUGAMBILIAS" },
+    { bx: 280, bz: 360, axis: "z", name: "COLONIA EL MIRADOR", dirt: true },
+    { bx: 360, bz: 200, axis: "x", name: "FRACC. VILLA CORAL" }
+];
+for (const f of FRACCS) SPECIAL_BLOCKS[f.bx + "," + f.bz] = "fracc";
+const DIRT_FROM = 444;   // más allá de aquí (barrio) las calles son de tierra
+const isDirtRoad = (x, z) => Math.max(Math.abs(x), Math.abs(z)) > DIRT_FROM;
+const potholes = [];
+
+// Desplazamiento lateral de un carril para rodear la glorieta (los autos se abren y dan la vuelta)
+function rbLateral(axis, road, along, base) {
+    for (const [rx, rz] of ROUNDABOUTS) {
+        const ok = axis === "x" ? Math.abs(rz - road) < 1 : Math.abs(rx - road) < 1;
+        if (!ok) continue;
+        const a = along - (axis === "x" ? rx : rz);
+        if (Math.abs(a) > 13) continue;
+        const need = Math.sqrt(Math.max(0, 13 * 13 - a * a)) / 13 * (RB_R + 1.6);
+        const sgn = Math.sign(base) || 1;
+        return sgn * Math.max(Math.abs(base), need);
+    }
+    return base;
+}
+
+let dirtMat = null, cobbleMat = null;
+function createRoadVariety() {
+    const L = CITY_HALF * 2;
+    // ---- calles de tierra en el barrio ----
+    dirtMat = pbrMat("tierra", 1, 1, { color: 0xffffff, roughness: 1 });
+    const dirtH = pbrMat("tierra", L / 9, 14 / 9, { roughness: 1, color: 0xd8c8b0 }), dirtV = pbrMat("tierra", 14 / 9, L / 9, { roughness: 1, color: 0xd8c8b0 });
+    const seg = (cx, cz, w, h, m, y) => { const p = new THREE.Mesh(new THREE.PlaneGeometry(w, h), m); p.rotation.x = -Math.PI / 2; p.position.set(cx, y, cz); p.receiveShadow = true; scene.add(p); return p; };
+    const part = (len) => [pbrMat("tierra", len / 9, 14 / 9, { roughness: 1, color: 0xd8c8b0 }), pbrMat("tierra", 14 / 9, len / 9, { roughness: 1, color: 0xd8c8b0 })];
+    const [ph, pv] = part(CITY_HALF - DIRT_FROM);
+    for (const r of ROADS) {
+        if (Math.abs(r) >= 480) {
+            seg(0, r, L, 14, dirtH, 0.036);
+            seg(r, 0, 14, L, dirtV, 0.038);
+        } else {
+            const len = CITY_HALF - DIRT_FROM, c = DIRT_FROM + len / 2;
+            for (const s of [-1, 1]) { seg(s * c, r, len, 14, ph, 0.036); seg(r, s * c, 14, len, pv, 0.038); }
+        }
+    }
+    // ---- calles dañadas: baches, grietas y parches ----
+    const holeTex = canvasTex(128, 128, (g) => {
+        g.clearRect(0, 0, 128, 128);
+        const R = mulberry32(31);
+        g.fillStyle = "rgba(40,38,36,0.55)";
+        g.beginPath();
+        for (let i = 0; i <= 18; i++) { const a = i / 18 * 6.283, r = 50 + R() * 12; g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); }
+        g.fill();
+        g.fillStyle = "rgba(22,20,19,0.95)";
+        g.beginPath();
+        for (let i = 0; i <= 16; i++) { const a = i / 16 * 6.283, r = 34 + R() * 12; g.lineTo(64 + Math.cos(a) * r, 64 + Math.sin(a) * r); }
+        g.fill();
+        for (let i = 0; i < 40; i++) { g.fillStyle = "rgba(120,115,105," + (0.4 + R() * 0.4) + ")"; g.fillRect(30 + R() * 68, 30 + R() * 68, 2 + R() * 4, 2 + R() * 3); }
+    });
+    const crackTex = canvasTex(256, 256, (g) => {
+        g.clearRect(0, 0, 256, 256);
+        const R = mulberry32(57);
+        g.strokeStyle = "rgba(18,18,18,0.85)";
+        const walk = (x, y, a, len, w) => {
+            g.lineWidth = w; g.beginPath(); g.moveTo(x, y);
+            for (let i = 0; i < len; i++) { a += (R() - 0.5) * 0.9; x += Math.cos(a) * 6; y += Math.sin(a) * 6; g.lineTo(x, y); if (R() < 0.12 && w > 1) walk(x, y, a + (R() - 0.5) * 2, len / 2, w * 0.6); }
+            g.stroke();
+        };
+        for (let k = 0; k < 4; k++) walk(R() * 256, R() * 256, R() * 6.28, 28, 2.6);
+    });
+    const patchTex = canvasTex(64, 64, (g) => { g.fillStyle = "#3a3a3c"; g.fillRect(0, 0, 64, 64); g.strokeStyle = "rgba(15,15,15,.7)"; g.lineWidth = 3; g.strokeRect(1, 1, 62, 62); });
+    const mk = (tex, rough) => new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, roughness: rough, polygonOffset: true, polygonOffsetFactor: -2 });
+    const holeM = mk(holeTex, 0.6), crackM = mk(crackTex, 0.95), patchM = new THREE.MeshStandardMaterial({ map: patchTex, roughness: 0.85, polygonOffset: true, polygonOffsetFactor: -2 });
+    const holes = [], cracks = [], patches = [];
+    const R = mulberry32(2024);
+    for (const axis of ["x", "z"]) {
+        for (const r of ROADS) {
+            if (Math.abs(r) >= 480) continue;
+            for (let i = 0; i + 1 < ROADS.length; i++) {
+                const a = ROADS[i] + 8, b = ROADS[i + 1] - 8, mid = (a + b) / 2;
+                const x0 = axis === "x" ? mid : r, z0 = axis === "x" ? r : mid;
+                const far = Math.max(Math.abs(x0), Math.abs(z0));
+                if (isDirtRoad(x0, z0) || far < 230) continue;
+                if (R() > 0.27) continue;      // una de cada cuatro cuadras está dañada
+                const n = 3 + Math.floor(R() * 4);
+                for (let k = 0; k < n; k++) {
+                    const s = a + R() * (b - a), lat = (R() - 0.5) * 9;
+                    const x = axis === "x" ? s : r + lat, z = axis === "x" ? r + lat : s;
+                    if (ROUNDABOUTS.some(([qx, qz]) => Math.hypot(qx - x, qz - z) < 16)) continue;
+                    const sz = 0.9 + R() * 0.9;
+                    holes.push([x, z, sz, R() * 6.28]);
+                    potholes.push({ x, z, r: sz * 0.42 });
+                }
+                for (let k = 0; k < 2; k++) {
+                    const s = a + R() * (b - a), lat = (R() - 0.5) * 8;
+                    cracks.push([axis === "x" ? s : r + lat, axis === "x" ? r + lat : s, 4 + R() * 4, R() * 6.28]);
+                }
+                if (R() < 0.7) {
+                    const s = a + R() * (b - a), lat = (R() - 0.5) * 6;
+                    patches.push([axis === "x" ? s : r + lat, axis === "x" ? r + lat : s, 2 + R() * 3, R() < 0.5 ? 0 : Math.PI / 2]);
+                }
+            }
+        }
+    }
+    const o = new THREE.Object3D();
+    const inst = (list, m, y) => {
+        if (!list.length) return;
+        const im = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), m, list.length);
+        list.forEach((p, i) => { o.position.set(p[0], y, p[1]); o.rotation.set(-Math.PI / 2, 0, p[3]); o.scale.set(p[2], p[2] * (m === patchM ? 0.7 : 1), 1); o.updateMatrix(); im.setMatrixAt(i, o.matrix); });
+        im.receiveShadow = true;
+        im.frustumCulled = false;
+        scene.add(im);
+    };
+    inst(patches, patchM, 0.047);
+    inst(cracks, crackM, 0.049);
+    inst(holes, holeM, 0.051);
+
+    // ---- glorietas ----
+    const grass = pbrMat("pasto", 2, 2, { color: 0xc8e8b8 });
+    const curbM = mat(0xd9d6cf, { roughness: 0.7 });
+    const stoneM = mat(0xe8e2d4, { roughness: 0.6 });
+    const ringDash = [];
+    ROUNDABOUTS.forEach(([x, z], i) => {
+        const g = new THREE.Group();
+        g.position.set(x, 0, z);
+        const curb = new THREE.Mesh(new THREE.CylinderGeometry(RB_R, RB_R + 0.15, 0.35, 32), curbM);
+        curb.position.y = 0.17; curb.castShadow = true; curb.receiveShadow = true; g.add(curb);
+        const top = new THREE.Mesh(new THREE.CircleGeometry(RB_R - 0.25, 32), grass);
+        top.rotation.x = -Math.PI / 2; top.position.y = 0.36; g.add(top);
+        if (i % 2 === 0) {
+            // fuente
+            const basin = new THREE.Mesh(new THREE.CylinderGeometry(2.0, 2.1, 0.6, 24), stoneM); basin.position.y = 0.65; g.add(basin);
+            const water = new THREE.Mesh(new THREE.CircleGeometry(1.8, 24), new THREE.MeshStandardMaterial({ color: 0x3a8fb0, roughness: 0.05, metalness: 0.3 }));
+            water.rotation.x = -Math.PI / 2; water.position.y = 0.92; g.add(water);
+            const col = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 1.8, 12), stoneM); col.position.y = 1.6; g.add(col);
+            const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.3, 0.35, 16), stoneM); bowl.position.y = 2.5; g.add(bowl);
+            const jet = new THREE.Mesh(new THREE.ConeGeometry(0.35, 1.1, 10, 1, true), new THREE.MeshBasicMaterial({ color: 0xcfefff, transparent: true, opacity: 0.55, depthWrite: false }));
+            jet.position.y = 3.1; g.add(jet);
+            spinners.push(jet);
+        } else {
+            // monumento: columna con esfera dorada y flores
+            const base = new THREE.Mesh(UNIT_BOX, stoneM); base.scale.set(2.2, 1.0, 2.2); base.position.y = 0.85; g.add(base);
+            const col = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.42, 7, 14), stoneM); col.position.y = 4.8; col.castShadow = true; g.add(col);
+            const ball = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12), mat(0xd9b356, { metalness: 0.9, roughness: 0.25 })); ball.position.y = 8.7; g.add(ball);
+            for (let k = 0; k < 10; k++) { const a = k / 10 * 6.283; const fl = new THREE.Mesh(SMALL_SPH, mat(cpick([0xe0457b, 0xffd23f, 0xf28c28, 0xffffff]))); fl.scale.setScalar(0.28); fl.position.set(Math.cos(a) * 2.5, 0.5, Math.sin(a) * 2.5); g.add(fl); }
+        }
+        scene.add(g);
+        cullables.push(g);
+        // choque con forma de cruz (se parece a un círculo)
+        const a = RB_R * 0.95, b = RB_R * 0.55;
+        addCollider(x - a, x + a, z - b, z + b, 1.2);
+        addCollider(x - b, x + b, z - a, z + a, 1.2);
+        footprints.push({ minX: x - RB_R, maxX: x + RB_R, minZ: z - RB_R, maxZ: z + RB_R, color: null });
+        // raya blanca punteada alrededor
+        for (let k = 0; k < 28; k++) { const an = k / 28 * 6.283; ringDash.push([x + Math.cos(an) * (RB_R + 3.4), z + Math.sin(an) * (RB_R + 3.4), an]); }
+    });
+    const dm = new THREE.InstancedMesh(new THREE.BoxGeometry(1.3, 0.03, 0.18), mat(0xf2f2ee), ringDash.length);
+    ringDash.forEach((p, i) => { o.position.set(p[0], 0.055, p[1]); o.rotation.set(0, -p[2] + Math.PI / 2, 0); o.scale.set(1, 1, 1); o.updateMatrix(); dm.setMatrixAt(i, o.matrix); });
+    dm.frustumCulled = false;
+    scene.add(dm);
+}
+
+// Bache: si pasas encima con el auto, se siente el golpe
+let potholeT = 0;
+function checkPotholes(c) {
+    potholeT -= 1 / 60;
+    if (potholeT > 0 || Math.abs(c.speed) < 4) return;
+    for (const h of potholes) {
+        if (Math.abs(h.x - c.x) > 3 || Math.abs(h.z - c.z) > 3) continue;
+        const fx = -Math.sin(c.heading), fz = -Math.cos(c.heading), rx = -fz, rz = fx;
+        for (const [ax, az] of [[c.hl * 0.7, c.hw * 0.85], [c.hl * 0.7, -c.hw * 0.85], [-c.hl * 0.7, c.hw * 0.85], [-c.hl * 0.7, -c.hw * 0.85]]) {
+            const wx = c.x + fx * ax + rx * az, wz = c.z + fz * ax + rz * az;
+            if (Math.hypot(wx - h.x, wz - h.z) < h.r + 0.15) {
+                potholeT = 0.35;
+                const sp = Math.abs(c.speed);
+                shake = Math.max(shake, Math.min(0.55, 0.15 + sp / 70));
+                noiseBurst(0.12, Math.min(0.5, 0.15 + sp / 80), 220);
+                tone(60, 0.1, 0.1, "sine");
+                c.speed *= 0.93;
+                if (sp > 22) damageCar(c, (sp - 22) * 0.8);
+                return;
+            }
+        }
+    }
+}
+
+// ---------- FRACCIONAMIENTOS: casas, calle empedrada (o de tierra) y arco de entrada ----------
+function createFracc(F) {
+    const { bx, bz } = F;
+    const alongX = F.axis === "x";
+    const T = (a, c) => alongX ? [bx + a, bz + c] : [bx + c, bz + a];   // a: a lo largo de la calle, c: de lado
+    const g = new THREE.Group();
+    scene.add(g);
+    // calle interior
+    const SW = 7;
+    const streetM = F.dirt ? pbrMat("tierra", 66 / 6, SW / 6, { roughness: 1 }) : pbrMat("empedrado", 66 / 3.2, SW / 3.2, { roughness: 0.9, color: 0xe8e4dc });
+    const st = new THREE.Mesh(new THREE.PlaneGeometry(alongX ? 66 : SW, alongX ? SW : 66), streetM);
+    st.rotation.x = -Math.PI / 2;
+    st.position.set(bx, 0.055, bz);
+    st.receiveShadow = true;
+    g.add(st);
+    // banquetitas a los lados de la calle
+    const walkM = mat(0xcfc8bb, { roughness: 0.9 });
+    for (const s of [-1, 1]) {
+        const [x, z] = T(0, s * (SW / 2 + 0.6));
+        const w = new THREE.Mesh(UNIT_BOX, walkM);
+        w.scale.set(alongX ? 66 : 1.2, 0.16, alongX ? 1.2 : 66);
+        w.position.set(x, 0.08, z);
+        w.receiveShadow = true;
+        g.add(w);
+    }
+    // que no pongan bancas ni paradas en la entrada
+    for (const e of [-1, 1]) {
+        const [x, z] = T(e * 31, 0);
+        footprints.push({ minX: x - (alongX ? 4 : 6), maxX: x + (alongX ? 4 : 6), minZ: z - (alongX ? 6 : 4), maxZ: z + (alongX ? 6 : 4), color: null });
+    }
+    // barda perimetral (con huecos en las dos entradas)
+    const wallM = mat(F.dirt ? 0xb99b73 : 0xe8dcc8, { roughness: 0.85 });
+    const wallH = 2.2;
+    const wall = (a0, a1, c) => {
+        const [x0, z0] = T(a0, c), [x1, z1] = T(a1, c);
+        const m = new THREE.Mesh(UNIT_BOX, wallM);
+        const len = Math.abs(a1 - a0);
+        m.scale.set(alongX ? len : 0.3, wallH, alongX ? 0.3 : len);
+        m.position.set((x0 + x1) / 2, wallH / 2, (z0 + z1) / 2);
+        m.castShadow = true; m.receiveShadow = true;
+        g.add(m);
+        addCollider(Math.min(x0, x1) - (alongX ? 0 : 0.15), Math.max(x0, x1) + (alongX ? 0 : 0.15), Math.min(z0, z1) - (alongX ? 0.15 : 0), Math.max(z0, z1) + (alongX ? 0.15 : 0), wallH);
+    };
+    const wallC = (c0, c1, a) => {
+        const [x0, z0] = T(a, c0), [x1, z1] = T(a, c1);
+        const m = new THREE.Mesh(UNIT_BOX, wallM);
+        const len = Math.abs(c1 - c0);
+        m.scale.set(alongX ? 0.3 : len, wallH, alongX ? len : 0.3);
+        m.position.set((x0 + x1) / 2, wallH / 2, (z0 + z1) / 2);
+        m.castShadow = true;
+        g.add(m);
+        addCollider(Math.min(x0, x1) - 0.15, Math.max(x0, x1) + 0.15, Math.min(z0, z1) - 0.15, Math.max(z0, z1) + 0.15, wallH);
+    };
+    for (const s of [-1, 1]) wall(-31.5, 31.5, s * 31.5);
+    for (const e of [-1, 1]) { wallC(-31.5, -(SW / 2 + 1.4), e * 31.5); wallC(SW / 2 + 1.4, 31.5, e * 31.5); }
+    // arcos de entrada con el nombre
+    for (const e of [-1, 1]) {
+        for (const s of [-1, 1]) {
+            const [x, z] = T(e * 31.5, s * (SW / 2 + 0.9));
+            const p = new THREE.Mesh(UNIT_BOX, mat(0x8a6a4a)); p.scale.set(0.8, 5.2, 0.8); p.position.set(x, 2.6, z); p.castShadow = true; g.add(p);
+            addCollider(x - 0.45, x + 0.45, z - 0.45, z + 0.45, 5.2);
+        }
+        const [x, z] = T(e * 31.5, 0);
+        const beam = new THREE.Mesh(UNIT_BOX, mat(0x6b4a2b)); beam.scale.set(alongX ? 0.9 : SW + 2.8, 0.9, alongX ? SW + 2.8 : 0.9); beam.position.set(x, 5.4, z); g.add(beam);
+        const lt = makeLetters(F.name, { height: 0.55, maxWidth: SW + 1.6, color: 0xffe8b0, font: "black", depth: 0.05 });
+        lt.position.set(x + (alongX ? e * 0.47 : 0), 5.35, z + (alongX ? 0 : e * 0.47));
+        lt.rotation.y = alongX ? (e > 0 ? Math.PI / 2 : -Math.PI / 2) : (e > 0 ? 0 : Math.PI);
+        g.add(lt);
+        // caseta del vigilante en una entrada
+        if (e > 0 && !F.dirt) {
+            const [gx, gz] = T(e * 27.5, SW / 2 + 3.2);
+            const cab = new THREE.Mesh(UNIT_BOX, mat(0xe8e4dc)); cab.scale.set(2.2, 2.6, 2.2); cab.position.set(gx, 1.3, gz); cab.castShadow = true; g.add(cab);
+            const rf = new THREE.Mesh(UNIT_BOX, mat(0x8a3a2a)); rf.scale.set(2.6, 0.2, 2.6); rf.position.set(gx, 2.7, gz); g.add(rf);
+            addCollider(gx - 1.1, gx + 1.1, gz - 1.1, gz + 1.1, 2.6);
+        }
+    }
+    // casas a los dos lados de la calle (frente hacia la calle)
+    const k0 = Math.abs(bx * 3 + bz * 7);
+    for (const s of [-1, 1]) {
+        for (let i = 0; i < 4; i++) {
+            const a = -22.5 + i * 15;
+            const c = s * (SW / 2 + 1.2 + 2.6 + 5);
+            const [x, z] = T(a, c);
+            const rot = alongX ? (s < 0 ? 0 : 2) : (s < 0 ? 1 : 3);
+            if (EDIF) placeEdif("casa", x, z, rot);
+            else createSolidBuilding({ x, z, w: 13, d: 10, h: 6, rot, color: MIAMI_COLORS[(k0 + i) % MIAMI_COLORS.length], name: "", style: 0 });
+            // jardincito, árbol y cerca baja
+            const [tx, tz] = T(a + 3, s * 25);
+            addTree(tx, tz);
+            const [fx, fz] = T(a, s * (SW / 2 + 1.35));
+            const fence = new THREE.Mesh(UNIT_BOX, mat(0xf2f2f2));
+            fence.scale.set(alongX ? 8 : 0.08, 0.9, alongX ? 0.08 : 8);
+            fence.position.set(fx - (alongX ? 2.5 : 0), 0.45, fz - (alongX ? 0 : 2.5));
+            g.add(fence);
+            // a veces un auto estacionado frente a la casa
+            if ((k0 + i * 3 + (s > 0 ? 1 : 0)) % 3 === 0) {
+                const [cx, cz] = T(a - 3, s * (SW / 2 - 1.4));
+                const pc = makeCar(cx, cz, alongX ? Math.PI / 2 : 0, cpick(CAR_COLORS), "car");
+                void pc;
+            }
+        }
+    }
+    // farolitos dentro del fraccionamiento
+    for (let i = -1; i <= 1; i++) {
+        const [x, z] = T(i * 16, SW / 2 + 1.5);
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 3.6, 8), mat(0x2a2c30)); pole.position.set(x, 1.8, z); g.add(pole);
+        const lampM = new THREE.MeshStandardMaterial({ color: 0xfff1c8, emissive: 0xffd890, emissiveIntensity: 0.3 });
+        nightMats.push({ m: lampM, day: 0.3, night: 2.2 });
+        const lp = new THREE.Mesh(SMALL_SPH, lampM); lp.scale.setScalar(0.25); lp.position.set(x, 3.7, z); g.add(lp);
+    }
+    // si es privada de tierra: llantas viejas y un tambo
+    if (F.dirt) {
+        const [x, z] = T(-28, -SW / 2 - 2.2);
+        for (let k = 0; k < 3; k++) { const t2 = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.13, 8, 14), mat(0x1a1a1a)); t2.rotation.x = Math.PI / 2; t2.position.set(x, 0.13 + k * 0.26, z); g.add(t2); }
+    }
+}
+
+// =====================================================================
+// GPS: marca un punto en el mapa (clic) y te da la ruta por las calles,
+// dibujada en el radar y en el mapa, con indicaciones de vuelta.
+// =====================================================================
+let gpsRoute = null, gpsT = 0, gpsKey = "";
+const RIDX = new Map(ROADS.map((r, i) => [r, i]));
+
+// punto de la calle más cercana a (x, z)
+function nearestRoadPoint(x, z) {
+    let best = null;
+    for (const r of ROADS) {
+        const dz = Math.abs(z - r), dx = Math.abs(x - r);
+        const cx = THREE.MathUtils.clamp(x, ROADS[0], ROADS[ROADS.length - 1]), cz = THREE.MathUtils.clamp(z, ROADS[0], ROADS[ROADS.length - 1]);
+        if (!best || dz < best.d) best = { d: dz, axis: "x", road: r, x: cx, z: r };
+        if (dx < best.d) best = { d: dx, axis: "z", road: r, x: r, z: cz };
+    }
+    return best;
+}
+// los dos cruces en las puntas de la cuadra de ese punto
+function segEnds(p) {
+    const s = p.axis === "x" ? p.x : p.z;
+    let lo = ROADS[0], hi = ROADS[ROADS.length - 1];
+    for (const r of ROADS) if (r <= s) lo = r;
+    for (const r of ROADS) if (r >= s) { hi = r; break; }
+    const node = (a) => p.axis === "x" ? [RIDX.get(a), RIDX.get(p.road)] : [RIDX.get(p.road), RIDX.get(a)];
+    return [{ n: node(lo), d: Math.abs(s - lo) }, { n: node(hi), d: Math.abs(hi - s) }];
+}
+function computeRoute(from, to) {
+    const A = nearestRoadPoint(from.x, from.z), B = nearestRoadPoint(to.x, to.z);
+    const N = ROADS.length, id = (i, j) => i * N + j;
+    const dist = new Float64Array(N * N).fill(Infinity), prev = new Int32Array(N * N).fill(-1), done = new Uint8Array(N * N);
+    for (const e of segEnds(A)) { const k = id(e.n[0], e.n[1]); if (e.d < dist[k]) dist[k] = e.d; }
+    // Dijkstra sencillo (225 cruces)
+    for (;;) {
+        let u = -1, bd = Infinity;
+        for (let k = 0; k < N * N; k++) if (!done[k] && dist[k] < bd) { bd = dist[k]; u = k; }
+        if (u < 0) break;
+        done[u] = 1;
+        const i = Math.floor(u / N), j = u % N;
+        for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const ni = i + di, nj = j + dj;
+            if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+            const v = id(ni, nj), w = dist[u] + 80;
+            if (w < dist[v]) { dist[v] = w; prev[v] = u; }
+        }
+    }
+    let end = -1, best = Infinity;
+    for (const e of segEnds(B)) { const k = id(e.n[0], e.n[1]); if (dist[k] + e.d < best) { best = dist[k] + e.d; end = k; } }
+    const pts = [];
+    // si los dos están en la misma cuadra, directo
+    const same = A.axis === B.axis && A.road === B.road && Math.abs((A.axis === "x" ? A.x - B.x : A.z - B.z)) < 80 &&
+        segEnds(A)[0].n.join() === segEnds(B)[0].n.join();
+    if (!same && end >= 0) {
+        const chain = [];
+        for (let k = end; k >= 0; k = prev[k]) chain.push(k);
+        chain.reverse();
+        for (const k of chain) pts.push({ x: ROADS[Math.floor(k / N)], z: ROADS[k % N] });
+    }
+    const path = [{ x: A.x, z: A.z }, ...pts, { x: B.x, z: B.z }, { x: to.x, z: to.z }];
+    // quitar puntos alineados
+    const out = [path[0]];
+    for (let i = 1; i < path.length - 1; i++) {
+        const a = out[out.length - 1], b = path[i], c = path[i + 1];
+        const col = Math.abs((b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x)) < 0.5;
+        if (!col) out.push(b);
+    }
+    out.push(path[path.length - 1]);
+    let len = 0;
+    for (let i = 1; i < out.length; i++) len += Math.hypot(out[i].x - out[i - 1].x, out[i].z - out[i - 1].z);
+    return { pts: out, len, to: { x: to.x, z: to.z } };
+}
+
+function gpsTarget() { return (mission && mission.target) || waypoint; }
+function updateGps(dt) {
+    const t = gpsTarget();
+    if (!t) { gpsRoute = null; if (hud.gps) hud.gps.style.display = "none"; return; }
+    gpsT -= dt;
+    const key = Math.round(t.x) + "," + Math.round(t.z);
+    const pp = player.position;
+    if (gpsT <= 0 || key !== gpsKey) {
+        gpsT = 1.0;
+        gpsKey = key;
+        gpsRoute = computeRoute(pp, t);
+    }
+    // indicación: siguiente vuelta
+    if (!hud.gps) hud.gps = el("div", "position:absolute;left:22px;bottom:262px;width:200px;background:rgba(23,10,38,.82);border-radius:10px;padding:7px 10px;font-size:14px;font-weight:bold;line-height:1.3;color:#fff1de;text-align:center;pointer-events:none;box-shadow:0 4px 14px rgba(0,0,0,.4);", hud.root || document.body);
+    const R = gpsRoute;
+    if (!R || R.pts.length < 2) return;
+    // primer punto del camino que no hemos pasado
+    let k = 1;
+    const P = R.pts;
+    for (let i = 1; i < P.length; i++) { if (Math.hypot(P[i].x - pp.x, P[i].z - pp.z) > 9) { k = i; break; } k = i; }
+    const dTot = Math.hypot(t.x - pp.x, t.z - pp.z);
+    let msg;
+    if (dTot < 25) msg = "🏁 Ya casi llegas";
+    else if (k < P.length - 2) {
+        const a = P[k - 1], b = P[k], c = P[k + 1];
+        const cr = (b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x);
+        const dd = Math.round(Math.hypot(b.x - pp.x, b.z - pp.z) / 10) * 10;
+        msg = (cr > 0 ? "↱ En " + dd + " m, a la derecha" : "↰ En " + dd + " m, a la izquierda");
+    } else msg = "⬆ Sigue derecho";
+    const left = Math.round(R.len / 10) * 10;
+    const txt = msg + "\n" + (left >= 1000 ? (left / 1000).toFixed(1) + " km" : left + " m") + " para llegar";
+    if (hud.gps.textContent !== txt) hud.gps.textContent = txt;
+    hud.gps.style.whiteSpace = "pre-line";
+    hud.gps.style.display = mapOpen ? "none" : "block";
+}
+// dibuja la ruta en un mapa (radar o mapa grande)
+function drawRoute(g, toXY, width) {
+    const R = gpsRoute;
+    if (!R || R.pts.length < 2) return;
+    g.save();
+    g.lineCap = "round"; g.lineJoin = "round";
+    for (const [w, col] of [[width + 3, "rgba(30,0,40,.7)"], [width, "#c64bff"]]) {
+        g.strokeStyle = col; g.lineWidth = w;
+        g.beginPath();
+        const [sx, sy] = toXY(player.position.x, player.position.z);
+        g.moveTo(sx, sy);
+        for (let i = 1; i < R.pts.length; i++) { const [x, y] = toXY(R.pts[i].x, R.pts[i].z); g.lineTo(x, y); }
+        g.stroke();
+    }
+    g.restore();
+}
+// clic en el mapa grande: marcar o quitar el punto
+function mapClick(ev) {
+    const c = hud.map, rect = c.getBoundingClientRect();
+    const k = (CITY_HALF * 2) / rect.width;
+    const x = (ev.clientX - rect.left) * k - CITY_HALF, z = (ev.clientY - rect.top) * k - CITY_HALF;
+    if (waypoint && Math.hypot(waypoint.x - x, waypoint.z - z) < 25) { waypoint = null; toast("📍 Quitaste la marca", 1.5); }
+    else {
+        waypoint = { x, z, label: "Punto marcado" };
+        tone(880, 0.06, 0.05, "sine"); tone(1320, 0.08, 0.05, "sine", 0.06);
+    }
+    gpsT = 0;
+    drawBigMap();
 }
 
 // ---------- FAROLES ESTILO MIAMI ----------
@@ -6517,7 +7305,7 @@ function createRooftops() {
             continue;
         }
         if (/^(curva|deco|vidrio)_(base|seg)$/.test(p.type)) continue;
-        if (p.type === "casa" || !T.roof) continue;
+        if (p.type === "casa" || !T.roof || p.noRoof) continue;
         const R = T.roof, k = Math.abs(Math.round(p.x * 13 + p.z * 7));
         const flat = ["c", "a", "b", "d", "e"].filter((n) => R[n] && R[n].flat);
         if (!flat.length) continue;
@@ -7559,7 +8347,7 @@ function updateHouses(dt) {
 }
 
 // ---------- compradores: aquí vendes joyas y mercancía ----------
-function createBuyer(x, z, yaw, name, rates) {
+function createBuyer(x, z, yaw, name, rates, formal) {
     const g = new THREE.Group();
     g.position.set(x, 0, z); g.rotation.y = yaw;
     scene.add(g);
@@ -7578,6 +8366,7 @@ function createBuyer(x, z, yaw, name, rates) {
     const lt = makeLetters(name, { height: 0.55, maxWidth: 3.6, color: 0xffd23f, font: "black", glow: true, depth: 0.04 });
     lt.position.set(0, 2.95, 2.82); g.add(lt);
     const o = randomOutfit(); o.female = false; o.top = "jacket"; o.topColor = 0x3a2a1f; o.glasses = true; o.chain = true;
+    if (formal) { o.topColor = 0x1f2633; o.inner = 0xf2f2f2; o.chain = false; o.hat = null; o.bottom = "pants"; o.bottomColor = 0x1f2633; o.denim = false; o.shoe = 0x111111; o.facial = "stubble"; o.beard = true; o.fit = "normal"; }
     const h = buildHuman(o);
     const wp = new THREE.Vector3(0, 0, 0.6).applyEuler(new THREE.Euler(0, yaw, 0)).add(new THREE.Vector3(x, 0, z));
     h.root.position.copy(wp); h.root.rotation.y = yaw;
@@ -7643,6 +8432,7 @@ function createCity() {
         }
     }
     createRoadsAndMarks();
+    createRoadVariety();
     createTrafficLights();
 
     // ----- lugares importantes, repartidos por toda la ciudad -----
@@ -7668,12 +8458,14 @@ function createCity() {
     createProperties();
     createCabaret();
     createBuyer(-560 + 9, 200, Math.PI / 2, "EL TUERTO", { joyas: 0.6, mercancia: 1.0 });
-    createBuyer(400, 560 - 9, Math.PI, "DON CHUY", { joyas: 1.0, mercancia: 0.65 });
+    createBuyer(400, 560 - 9, Math.PI, "LIC. VALDEZ", { joyas: 1.0, mercancia: 0.65 }, true);
+    createAgencies();
 
     // ----- estacionamientos, parques y el resto de los edificios -----
     for (const key in SPECIAL_BLOCKS) {
         const [bx, bz] = key.split(",").map(Number);
         if (SPECIAL_BLOCKS[key] === "parking") createParkingLot(bx, bz);
+        if (SPECIAL_BLOCKS[key] === "fracc") createFracc(FRACCS.find((f) => f.bx === bx && f.bz === bz));
     }
     for (const bx of BLOCKS) {
         for (const bz of BLOCKS) {
@@ -7708,7 +8500,7 @@ function createCity() {
     for (let i = 0; i < 420; i++) {
         const side = Math.floor(cityRand() * 4);
         const a = crnd(411, CITY_HALF - 3), b = crnd(-CITY_HALF + 3, CITY_HALF - 3);
-        if (ROADS.some((r) => Math.abs(b - r) < 10)) continue;
+        if (ROADS.some((r) => Math.abs(b - r) < 10 || Math.abs(a - Math.abs(r)) < 10)) continue;
         if (side === 0) addTree(-a, b); else if (side === 1) addTree(a, b);
         else if (side === 2) addTree(b, a); else addTree(b, -a);
     }
@@ -7765,12 +8557,13 @@ function npcGeos() {
     return npcG;
 }
 
-const NPC_HP = { guard: 100, police: 100, swat: 170, fbi: 130, thug: 110, dealer: 90 };
+const NPC_HP = { guard: 100, police: 100, swat: 170, fbi: 130, thug: 110, dealer: 90, ally: 400 };
 const NPC_STYLE = NPC_HP;
 
 // Ropa de cada tipo de personaje
 function outfitFor(kind, o) {
     const out = randomOutfit();
+    if (kind === "civilian" && Math.random() < 0.8) out.tint = Math.floor(Math.random() * 32);
     if (kind === "shop") {
         out.top = "tshirt";
         if (o.shirt !== undefined) out.topColor = o.shirt;
@@ -7793,6 +8586,10 @@ function outfitFor(kind, o) {
         out.hairStyle = out.female ? "bob" : "short";
         out.top = "jacket"; out.topColor = 0x1b2a4a; out.inner = 0xf2f2f2; out.tie = 0x8c1d1d;
         out.bottom = "pants"; out.bottomColor = 0x15161a; out.shoe = 0x111111; out.glasses = true; out.hat = null;
+    } else if (kind === "ally") {
+        // cómplices del golpe: ropa oscura y pasamontañas
+        out.female = false; out.top = "hoodie"; out.topColor = 0x1d1f24; out.bottom = "pants"; out.bottomColor = 0x22252a; out.denim = false;
+        out.hat = { type: "beanie", color: 0x111111 }; out.glasses = true; out.shoe = 0x111111;
     } else if (kind === "thug") {
         // pandilleros: ropa holgada con el color de su banda
         const gang = pick([0x5b2a7a, 0x7a1f26, 0x1d4f73, 0x2a2a2e]);
@@ -7814,7 +8611,7 @@ const shade = (hex, k) => new THREE.Color(hex).multiplyScalar(k).getHex();
 function createNpc(o) {
     const G = npcGeos();
     const kind = o.kind;
-    const armed = kind === "guard" || kind === "thug" || LAW[kind];
+    const armed = kind === "guard" || kind === "thug" || kind === "ally" || LAW[kind];
     const outfit = o.outfit || outfitFor(kind, o);
     const h = buildHuman(outfit);
     const g = h.root;
@@ -7828,7 +8625,7 @@ function createNpc(o) {
     if (armed) {
         gun = new THREE.Mesh(kind === "swat" || kind === "fbi" || kind === "thug" ? G.rifle : G.pistol, vcMat);
         gun.position.set(0, -0.06, 0);
-        gun.visible = !!LAW[kind] || kind === "thug";
+        gun.visible = !!LAW[kind] || kind === "thug" || kind === "ally";
         h.bones.haR.add(gun);
     }
     const phone = new THREE.Mesh(G.phone, mat(0x1a1a1a));
@@ -7895,13 +8692,85 @@ function spawnPedestrian(initial) {
     return null;
 }
 
+// Grupitos de 2 o 3 platicando parados en la banqueta (luego cada quien sigue su camino)
+function spawnChatGroup() {
+    const pp = player.position;
+    for (let tries = 0; tries < 8; tries++) {
+        const axis = Math.random() < 0.5 ? "x" : "z";
+        const lane = pick(ROADS) + pick([-1, 1]) * LANE;
+        const base = axis === "x" ? pp.x : pp.z;
+        const s = THREE.MathUtils.clamp(base + rnd(-140, 140), -CITY_HALF + 12, CITY_HALF - 12);
+        if (ROADS.some((r) => Math.abs(s - r) < 12)) continue;
+        const cx = axis === "x" ? s : lane, cz = axis === "x" ? lane : s;
+        const d = Math.hypot(cx - pp.x, cz - pp.z);
+        if (d > 150 || d < 50) continue;
+        const k = Math.random() < 0.6 ? 2 : 3, until = elapsed + rnd(25, 70);
+        for (let i = 0; i < k; i++) {
+            const a = i / k * Math.PI * 2 + rnd(-0.3, 0.3);
+            const x = cx + Math.cos(a) * 0.75, z = cz + Math.sin(a) * 0.75;
+            if (pointBlocked(x, z, 0.5)) continue;
+            const n = createNpc({ kind: "civilian", x, z });
+            n.axis = axis; n.dir = Math.random() < 0.5 ? 1 : -1; n.speed = rnd(1.6, 2.6);
+            n.group.rotation.y = yawTo(cx - x, cz - z);
+            n.chat = { until, cx, cz };
+            n.act = { type: "talk", t: rnd(0, 3), dur: 1e9 };
+            n.phase0 = rnd(0, 20);
+        }
+        return true;
+    }
+    return false;
+}
+
+// Que los peatones no se atraviesen entre ellos ni a ti: se hacen a un lado
+function separateNpcs(dt) {
+    const pp = player.position, L = [];
+    for (const n of npcs) {
+        if (!n.alive || n.removed || n.puppet || n.rag || n.inCar || n.car) continue;
+        const p = n.group.position;
+        if (Math.abs(p.x - pp.x) > 60 || Math.abs(p.z - pp.z) > 60) continue;
+        L.push(n);
+    }
+    const R = 0.62;
+    for (let i = 0; i < L.length; i++) {
+        const a = L[i], pa = a.group.position;
+        for (let j = i + 1; j < L.length; j++) {
+            const b = L[j], pb = b.group.position;
+            if (Math.abs(pa.y - pb.y) > 1) continue;
+            let dx = pb.x - pa.x, dz = pb.z - pa.z;
+            const d2 = dx * dx + dz * dz;
+            if (d2 > R * R * 4) continue;
+            const d = Math.sqrt(d2) || 0.01;
+            if (d2 < 1e-6) { dx = Math.random() - 0.5; dz = Math.random() - 0.5; }
+            // los que caminan en sentido contrario se hacen a un lado antes de chocar
+            if (a.kind === "civilian" && b.kind === "civilian" && a.axis === b.axis && a.dir !== b.dir && a.moveAmt > 0.5 && b.moveAmt > 0.5 && d < 2.6) {
+                a.dodge = 1; b.dodge = 1; a.dodgeT = b.dodgeT = 1.2;
+            }
+            if (d >= R * 2) continue;
+            const push = (R * 2 - d) * 0.5, ux = dx / d, uz = dz / d;
+            const fa = a.kind === "civilian" || a.kind === "shop" ? 1 : 0.4, fb = b.kind === "civilian" || b.kind === "shop" ? 1 : 0.4;
+            const ax = pa.x - ux * push * fa, az = pa.z - uz * push * fa;
+            const bx = pb.x + ux * push * fb, bz = pb.z + uz * push * fb;
+            if (!pointBlocked(ax, az, pa.y + 0.5)) { pa.x = ax; pa.z = az; }
+            if (!pointBlocked(bx, bz, pb.y + 0.5)) { pb.x = bx; pb.z = bz; }
+        }
+        // y contigo: te esquivan
+        if (!vehicle && !dead) {
+            const dx = pa.x - pp.x, dz = pa.z - pp.z, d = Math.hypot(dx, dz), RR = 0.95;
+            if (d < RR && d > 0.001 && Math.abs(pa.y - pp.y) < 1.2) {
+                const nx2 = pp.x + dx / d * RR, nz2 = pp.z + dz / d * RR;
+                if (!pointBlocked(nx2, nz2, pa.y + 0.5)) { pa.x = nx2; pa.z = nz2; }
+            }
+        }
+    }
+}
+
 function maintainPedestrians(dt) {
     pedTimer -= dt;
     if (pedTimer > 0) return;
     pedTimer = 0.3;
     let count = 0;
     for (const n of npcs) if (n.kind === "civilian" && n.alive) count++;
-    if (count < [60, 85, 100][quality] ) spawnPedestrian(false);
+    if (count < [68, 96, 114][quality]) { if (Math.random() < 0.12) spawnChatGroup(); else spawnPedestrian(false); }
 }
 
 // Levanta las manos (cuando le apuntas). Si estaba llamando a la policía, suelta el teléfono.
@@ -8076,7 +8945,7 @@ function bloodPool(n) {
     m.position.set(chest.x, floorHeight(chest.x, chest.z, chest.y + 0.5) + 0.025, chest.z);
     m.scale.setScalar(0.01);
     scene.add(m);
-    n.pool = { m, t: 0, size: rnd(1.3, 2.0) };
+    n.pool = { m, t: 0, size: rnd(1.8, 2.9) };
 }
 function painSound(n) {
     const f = n.h && n.h.gente && n.h.gente[0] === "f" ? 1.6 : 1;
@@ -8496,7 +9365,23 @@ function lawShoot(n, dist, fromPos) {
 
 function updateGuard(n, dt, dx, dz, dist) {
     const p = n.group.position;
-    const hostile = !dead && (n.alerted || (n.calm ? false : (n.kind === "thug" ? dist < 16 || (armedGun() && dist < 30) : (armedGun() || (n.shop && n.shop.alarmed)))));
+    // ¿te nota? Solo si estás frente a él y lo ve, o si te oye muy cerca (agachado casi no te oye)
+    const fw = n.group.rotation.y, gfx = -Math.sin(fw), gfz = -Math.cos(fw);
+    const cone = dist > 0.01 ? (-dx * gfx + -dz * gfz) / dist : 1;
+    const seeR = (crouched ? 8 : (n.kind === "thug" ? 18 : 16)) * (n.act && n.act.type === "phone" ? 0.5 : 1);
+    const hearR = crouched ? 1.3 : (playerMoving ? (keys["shift"] ? 8 : 3.5) : 1.8);
+    n.noticeT = Math.max(0, (n.noticeT || 0) - dt);
+    n.seeT = (n.seeT || 0) - dt;
+    if (n.seeT <= 0 && dist < seeR + 2) {
+        n.seeT = 0.3;
+        const T = playerTarget();
+        _ce.set(p.x, p.y + 1.7 * n.scale, p.z);
+        _ct.set(T.x, T.eyeY - (crouched ? 0.7 : 0), T.z);
+        n.seesMe = !dead && !inCar() && cone < -0.3 && dist < seeR && segmentClear(_ce, _ct);
+    } else if (dist >= seeR + 2) n.seesMe = false;
+    if (n.seesMe || (dist < hearR && !dead)) n.noticeT = 3;
+    const noticed = n.noticeT > 0;
+    const hostile = !dead && (n.alerted || (n.calm ? false : (n.kind === "thug" ? (noticed && dist < 16) || (armedGun() && noticed && dist < 30) : ((armedGun() && noticed) || (n.shop && n.shop.alarmed)))));
     if (n.kind === "thug" && hostile && !n.alerted) { n.alerted = true; toast("¡Te descubrieron los guardias!", 2); }
     if (n.calm && !n.alerted && n.kind === "thug" && !n.act && Math.random() < dt * 0.3) n.act = { type: pick(["talk", "look", "phone"]), t: 0, dur: rnd(4, 10) };
     if (n.act) { n.act.t += dt; if (n.act.t > n.act.dur || n.alerted) n.act = null; }
@@ -8514,7 +9399,12 @@ function updateGuard(n, dt, dx, dz, dist) {
     }
     if (n.gun) n.gun.visible = hostile || (n.kind === "thug" && !n.calm);
     if (n.reloadT > 0) { n.reloadT -= dt; if (n.reloadT <= 0) n.ammo = n.magSize; }
+    if (alert && n.backGuard && n.shop && !n.shop.alarmed) {
+        if (n.shop.rob) n.shop.rob.seen = true;
+        startShopAlarm(n.shop, "🚨 ¡El guardia de la bodega te vio y dio la alarma!");
+    }
     if (alert) {
+        n.act = null;
         turnTo(n.group, yawTo(dx, dz), Math.min(1, dt * 10));
         n.fireT -= dt;
         if (n.fireT <= 0 && n.reloadT <= 0) {
@@ -8522,8 +9412,14 @@ function updateGuard(n, dt, dx, dz, dist) {
             lawShoot(n, dist);
             if (--n.ammo <= 0) n.reloadT = 2;
         }
+    } else if (noticed && dist < 18) {
+        turnTo(n.group, yawTo(dx, dz), Math.min(1, dt * 5));
+    } else if (n.patrol && guardPatrol(n, dt)) {
+        // caminando su ronda
     } else {
-        turnTo(n.group, dist < 18 ? yawTo(dx, dz) : n.homeYaw, Math.min(1, dt * 5));
+        // vigila: voltea despacio a un lado y al otro
+        const scan = Math.sin(elapsed * 0.35 + (n.phase || 0)) * 0.7;
+        turnTo(n.group, n.homeYaw + scan, Math.min(1, dt * 1.5));
     }
     return alert;
 }
@@ -8627,13 +9523,13 @@ function updateCop(n, dt, dx, dz, dist) {
     const range = n.kind === "fbi" ? 34 : (n.kind === "swat" ? 28 : 24);
     n.thinkT -= dt;
     if (n.thinkT <= 0) {
-        n.thinkT = rnd(1.4, 2.8);
+        n.thinkT = rnd(2.6, 4.2);
         if (!n.sees) { n.state = "search"; n.cover = null; }
-        else if (n.role === "flank" && dist > 10 && dist < 60) n.state = "flank";
+        else if (n.role === "flank" && dist > 14 && dist < 45 && Math.random() < 0.5) n.state = "flank";
         else if (dist > range) n.state = "advance";
         else if (n.shield) n.state = "push";
         else {
-            const keep = n.cover && n.state === "cover" && Math.random() < 0.7;
+            const keep = n.cover && n.state === "cover" && Math.random() < 0.9;
             if (!keep) {
                 const cv = findCover(n, T);
                 if (cv && Math.random() < 0.85) { n.cover = cv; n.state = "cover"; n.peek = false; n.peekT = rnd(0.6, 1.4); }
@@ -8655,7 +9551,8 @@ function updateCop(n, dt, dx, dz, dist) {
             // rodearte por un lado
             const a = Math.atan2(p.z - T.z, p.x - T.x) + n.flankSide * 1.3;
             const fx = T.x + Math.cos(a) * 13, fz = T.z + Math.sin(a) * 13;
-            moveNpcToward(n, fx, fz, dt, speed * 1.05);
+            if (n.sees && dist < range * 0.9) { n.state = "fight"; n.role = "assault"; n.walking = false; }
+            else moveNpcToward(n, fx, fz, dt, speed * 0.9);
             if (Math.hypot(fx - p.x, fz - p.z) < 2.5) { n.state = "fight"; n.role = "assault"; }
             if (n.sees && dist < range) { aim = true; copFire(n, dt, dist); }
             break;
@@ -8677,8 +9574,8 @@ function updateCop(n, dt, dx, dz, dist) {
             }
             // agacharse y asomarse para disparar
             n.peekT -= dt;
-            if (n.suppressT > 0 || n.reloadT > 0) { n.peek = false; n.peekT = Math.max(n.peekT, 0.6); }
-            else if (n.peekT <= 0) { n.peek = !n.peek; n.peekT = n.peek ? rnd(1.2, 2.4) : rnd(0.8, 1.6); }
+            if (n.reloadT > 0 || (n.suppressT > 0 && !n.peek)) { n.peek = false; n.peekT = Math.max(n.peekT, 0.5); }
+            else if (n.peekT <= 0) { n.peek = !n.peek; n.peekT = n.peek ? rnd(2.2, 3.8) : rnd(0.7, 1.2); }
             if (n.peek) {
                 // sale de lado (de pie) para dispararte y luego regresa a cubrirse
                 const px = T.x - cv.cx, pz = T.z - cv.cz;
@@ -8695,12 +9592,14 @@ function updateCop(n, dt, dx, dz, dist) {
             break;
         }
         default: {   // "fight": en campo abierto se mueve de lado mientras dispara
+            // casi siempre se planta a disparar; a ratos da unos pasos de lado
             n.strafeT -= dt;
-            if (n.strafeT <= 0) { n.strafeT = rnd(1, 2); n.strafeDir = -n.strafeDir; }
+            if (n.strafeT <= 0) { n.strafeT = rnd(2.5, 4.5); n.strafeDir = Math.random() < 0.35 ? -n.strafeDir : 0; }
             const l = dist || 1;
-            const sx = p.x - dz / l * 3 * n.strafeDir, sz = p.z + dx / l * 3 * n.strafeDir;
-            if (dist > range * 0.8) moveNpcToward(n, T.x, T.z, dt, speed * 0.6);
-            else moveNpcToward(n, sx, sz, dt, 2.6);
+            const sx = p.x - dz / l * 2 * n.strafeDir, sz = p.z + dx / l * 2 * n.strafeDir;
+            if (dist > range * 0.8) moveNpcToward(n, T.x, T.z, dt, speed * 0.55);
+            else if (n.strafeDir && n.strafeT > 1.6) moveNpcToward(n, sx, sz, dt, 1.5);
+            else n.walking = false;
             n.run = false;
             aim = n.sees;
             if (n.sees) copFire(n, dt, dist);
@@ -8727,7 +9626,7 @@ function updateNpcs(dt) {
             n.deadT += dt;
             if (n.rag) {
                 updateRagdoll(n, dt);
-                if (n.rag.rest && n.deadT > 1.6 && !n.pool) bloodPool(n);
+                if (n.rag.rest && n.deadT > 1.6 && !n.pool && !n.ko) bloodPool(n);
                 if (n.pool) updatePool(n, dt);
             } else if (n.death) updateDeath(n, dt);
             else {
@@ -8745,6 +9644,7 @@ function updateNpcs(dt) {
         if (n.hurtT > 0) n.hurtT -= dt;
         if (n.kind === "civilian") {
             if (dist > 220) { removeNpc(n); continue; }
+            if (n.chat && (n.handsT > 0 || n.cowerT > 0 || n.fleeT > 0 || n.hurtT > 0)) { n.chat = null; n.act = null; }
             if (n.hurtT > 0) {
                 // se tambalea por el tiro (la sacudida la hace npcHitPose)
             } else if (n.cowerT > 0) {
@@ -8755,6 +9655,12 @@ function updateNpcs(dt) {
                 n.handsT -= dt;
                 up = 1;
                 turnTo(g, yawTo(dx, dz), k);
+            } else if (n.chat && n.fleeT <= 0) {
+                // platicando: voltea al centro del grupo; a ratos escucha y a ratos habla
+                turnTo(g, yawTo(n.chat.cx - p.x, n.chat.cz - p.z), k * 0.5);
+                n.act.t += dt;
+                if (Math.floor((elapsed + n.phase0) / 4) % 3 === 0) n.act.type = "look"; else n.act.type = "talk";
+                if (elapsed > n.chat.until || dist > 150) { n.chat = null; n.act = null; }
             } else if (n.act) {
                 n.act.t += dt;
                 if (n.act.type === "phone") n.phone.visible = true;
@@ -8766,6 +9672,14 @@ function updateNpcs(dt) {
                 if (n.fleeT > 0) { n.fleeT -= dt; sp = 6.5; n.run = true; }
                 sp *= 1 - 0.5 * (n.limp || 0);
                 p[n.axis] += n.dir * sp * dt;
+                // al cruzarse con alguien se recorre un poquito a su derecha y luego regresa a su carril
+                const lat = n.axis === "x" ? "z" : "x";
+                if (n.laneC === undefined) n.laneC = p[lat];
+                if (n.dodgeT > 0) n.dodgeT -= dt; else n.dodge = 0;
+                const side = n.axis === "x" ? n.dir : -n.dir;
+                const want = n.laneC + (n.dodge ? side * 0.9 : 0);
+                const nl = p[lat] + THREE.MathUtils.clamp(want - p[lat], -1.2 * dt, 1.2 * dt);
+                if (!pointBlocked(n.axis === "x" ? p.x : nl, n.axis === "x" ? nl : p.z, p.y + 0.5)) p[lat] = nl;
                 if (p[n.axis] > CITY_HALF - 10) n.dir = -1;
                 else if (p[n.axis] < -CITY_HALF + 10) n.dir = 1;
                 moving = true;
@@ -8806,11 +9720,16 @@ function updateNpcs(dt) {
                 if (n.icon) { scene.remove(n.icon); n.icon = null; }
                 n.phone.visible = false;
             }
+        } else if (n.kind === "ally") {
+            fwd = updateAlly(n, dt, dx, dz, dist) ? 1 : 0;
+            moving = !!n.walking && !fwd;
+            n.run = moving;
         } else if (n.kind === "dealer") {
             up = updateDealer(n, dt, dx, dz, dist);
         } else if (n.kind === "guard" || n.kind === "thug") {
             fwd = updateGuard(n, dt, dx, dz, dist) ? 1 : 0;
             if (n.reloadT > 0) fwd = 0;
+            if (n.patrol) moving = !!n.walking && !fwd;
         } else {
             fwd = updateCop(n, dt, dx, dz, dist) ? 1 : 0;
             if (n.removed) continue;
@@ -8834,7 +9753,7 @@ function updateNpcs(dt) {
                 twoHand: n.kind !== "guard" && !n.shield && n.wound !== "armL" && n.wound !== "armR", call: n.callAmt, crouch: n.crouch, look: n.look,
                 t: elapsed + i, reload: n.reloadT > 0, give: n.giveP > 0 ? n.giveP % 1 : -1
             });
-            if (dist < 45 && (n.kind === "civilian" || n.kind === "shop" || n.kind === "dealer" || (n.kind === "thug" && n.calm && !n.alerted))) npcExtraPose(n, dist, dx, dz);
+            if (dist < 45 && (n.kind === "civilian" || n.kind === "shop" || n.kind === "dealer" || (n.kind === "thug" && n.calm && !n.alerted) || (n.kind === "guard" && n.act && !n.alerted))) npcExtraPose(n, dist, dx, dz);
             if (n.hitR || n.wound || n.limp > 0.05 || n.hitPush) npcHitPose(n, dt);
             if (n.cashProp) n.cashProp.visible = n.giveP > 0 && (n.giveP % 1) > 0.4 && (n.giveP % 1) < 0.93;
         }
@@ -8864,7 +9783,7 @@ function triggerAlarm(stars, delay, msg, fromNet) {
     lastKnown.copy(player.position);
     if (msg) toast(msg, 3.5);
     alarmSound();
-    if (!fromNet) netEmit("alarm", { x: player.position.x, z: player.position.z, stars, delay });
+    if (!fromNet) netEmit("alarm", { x: player.position.x, z: player.position.z, stars, delay, heist: heist && heist.active ? heist.id : null });
 }
 
 function policeCalled(shop) {
@@ -9305,7 +10224,7 @@ function routeDrive(c, dt, goal) {
     let sp = k.speed * 0.8;
     if (Math.hypot(goal.x - c.x, goal.z - c.z) < 35) sp *= 0.6;
     c.speed += (sp - c.speed) * Math.min(1, dt * 1.5);
-    const lane = laneOf(c);
+    const lane = c.road + rbLateral(c.axis, c.road, c.axis === "x" ? c.x : c.z, laneOf(c) - c.road);
     if (c.axis === "x") {
         c.x += c.dir * c.speed * dt;
         c.z += (lane - c.z) * Math.min(1, dt * 4);
@@ -9330,7 +10249,13 @@ function pursueDrive(c, dt, goal) {
         c.heading += THREE.MathUtils.clamp(diff, -2.4 * dt, 2.4 * dt);
         const dist = Math.hypot(goal.x - c.x, goal.z - c.z);
         let sp = k.speed * (1 - Math.min(0.6, Math.abs(diff) / 2));
-        if (dist < 10) sp = Math.min(sp, inCar() ? Math.abs(inCar().speed || 0) + 6 : 4);
+        // te siguen de cerca, pero sin chocarte
+        if (inCar()) {
+            const ps = Math.abs(inCar().speed || 0);
+            if (dist < 22) sp = Math.min(sp, ps + (dist - 12) * 0.6);
+            if (dist < 12) sp = Math.min(sp, Math.max(0, ps - 2));
+            sp = Math.max(0, sp);
+        } else if (dist < 10) sp = Math.min(sp, 4);
         c.speed += (sp - c.speed) * Math.min(1, dt * 2);
     }
     const nx = c.x - Math.sin(c.heading) * c.speed * dt;
@@ -9467,17 +10392,11 @@ function updatePoliceCar(c, dt) {
         const dd = Math.hypot(ddx, ddz);
         const minD = c.hw + vehicle.hw + 1.2;
         if (dd < minD && dd > 0.01) {
+            // la patrulla se hace a un lado (ya no te embiste ni te frena)
             const push = minD - dd;
             c.x += ddx / dd * push;
             c.z += ddz / dd * push;
-            c.speed *= 0.5;
-            vehicle.speed *= 0.85;
-            // embestida: te hacen girar
-            const fx = -Math.sin(vehicle.heading), fz = -Math.cos(vehicle.heading);
-            const side = Math.sign(fx * ddz - fz * ddx) || 1;
-            vehicle.heading += side * Math.min(0.5, Math.abs(c.speed) * 0.03 + 0.15);
-            shake = Math.max(shake, 0.3);
-            noiseBurst(0.2, 0.35, 700);
+            c.speed = Math.min(c.speed, Math.abs(vehicle.speed) * 0.7);
             placeCar(c);
         }
     }
@@ -9808,6 +10727,7 @@ function reloadSfx(u) {
 
 function updateViewModel(dt) {
     updateFists(dt);
+    updateMeleeVM(dt);
     for (const k in viewModels) viewModels[k].visible = (k === equipped) && !dead && !inCar() && !handsBusy() && !(k === "sniper" && adsT > 0.85);
     const gr = equipped ? viewModels[equipped] : null;
     vmLight.intensity = 0;
@@ -9915,6 +10835,7 @@ function equipSlot(slot) {
         return;
     }
     equipped = (equipped === slot) ? null : slot;
+    meleeEq = null;
     reloading = null;
     reloadInfo = null;
     reloadUntil = 0;
@@ -9925,6 +10846,7 @@ function equipSlot(slot) {
 
 function holster() {
     equipped = null;
+    meleeEq = null;
     reloading = null; reloadInfo = null;
 }
 
@@ -10118,6 +11040,7 @@ function applyNpcHit(n, I, by) {
         if (local) hitMarker(true);
         if (I.blast) { killNpc(n, local, { type: "collapse" }); blastNpc(n, I.dir, I.bp, I.bu); }
         else killNpc(n, local, { type: pickDeath(n, I.zone, I.dir) });
+        goreOnDeath(n, I);
         if (by) netTo(by, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z });
     };
     if (I.part === 2) {
@@ -10132,6 +11055,29 @@ function applyNpcHit(n, I, by) {
     npcHitReact(n, I.zone, I.dir, I.react);
     if (n.kind === "civilian") panicNpc(n, 6);
     else if (n.kind === "shop") scareNpc(n, 6);
+}
+
+// Zonas para las balas (x, y, z, radio, zona: 0 cabeza, 1 tronco, 2 piernas), tomadas de los huesos
+const _hs = [];
+for (let i = 0; i < 9; i++) _hs.push([0, 0, 0, 0, 0]);
+const _hv = new THREE.Vector3(), _hv2 = new THREE.Vector3();
+function npcHitSpheres(n) {
+    if (!n.h || !n.h.bones || !n.group.visible || n.rag) return null;
+    const B = n.h.bones, s = n.scale || 1;
+    let k = 0;
+    const put = (v, r, z) => { const e = _hs[k++]; e[0] = v.x; e[1] = v.y; e[2] = v.z; e[3] = r * s; e[4] = z; };
+    B.head.getWorldPosition(_hv); _hv.y += 0.1 * s; put(_hv, 0.17, 0);
+    B.chest.getWorldPosition(_hv); _hv.y += 0.08 * s; put(_hv, 0.27, 1);
+    B.spine.getWorldPosition(_hv); put(_hv, 0.25, 1);
+    B.hips.getWorldPosition(_hv); put(_hv, 0.24, 1);
+    for (const [a, b] of [["thL", "shinL"], ["thR", "shinR"], ["shinL", "footL"], ["shinR", "footR"]]) {
+        B[a].getWorldPosition(_hv); B[b].getWorldPosition(_hv2); _hv.add(_hv2).multiplyScalar(0.5); put(_hv, 0.17, 2);
+    }
+    // los brazos cuentan como tronco
+    B.upL.getWorldPosition(_hv); B.foL.getWorldPosition(_hv2); _hv.add(_hv2).multiplyScalar(0.5);
+    const out = _hs.slice(0, k);
+    out.push([_hv.x, _hv.y, _hv.z, 0.13 * s, 1]);
+    return out;
 }
 
 function fireHitscan(w) {
@@ -10158,11 +11104,20 @@ function fireHitscan(w) {
             const p = n.group.position, s = n.scale || 1;
             const dx = p.x - _o.x, dz = p.z - _o.z;
             if (dx * dx + dz * dz > (w.range + 3) * (w.range + 3)) continue;
-            const th = raySphere(_o, _d, p.x, p.y + 1.93 * s - n.crouch * 0.4, p.z, 0.19);
-            const tb = raySphere(_o, _d, p.x, p.y + 1.38 * s - n.crouch * 0.4, p.z, 0.33);
-            const tl = raySphere(_o, _d, p.x, p.y + 0.6 * s, p.z, 0.3);
             let t = null, pt = 0, sph = 1;
-            if (th !== null) { t = th; pt = 2; sph = 0; } else if (tb !== null) { t = tb; pt = 1; sph = 1; } else if (tl !== null) { t = tl; pt = 1; sph = 2; }
+            const HS = npcHitSpheres(n);
+            if (HS) {
+                // esferas pegadas a los huesos: siguen al cuerpo aunque se agache, se asome o corra
+                for (const h of HS) {
+                    const tt = raySphere(_o, _d, h[0], h[1], h[2], h[3]);
+                    if (tt !== null && (t === null || tt < t - 0.05 || (h[4] === 0 && tt < t + 0.12))) { t = tt; sph = h[4]; pt = h[4] === 0 ? 2 : 1; }
+                }
+            } else {
+                const th = raySphere(_o, _d, p.x, p.y + 1.8 * s - n.crouch * 0.4, p.z, 0.2);
+                const tb = raySphere(_o, _d, p.x, p.y + 1.32 * s - n.crouch * 0.4, p.z, 0.34);
+                const tl = raySphere(_o, _d, p.x, p.y + 0.62 * s, p.z, 0.32);
+                if (th !== null) { t = th; pt = 2; sph = 0; } else if (tb !== null) { t = tb; pt = 1; sph = 1; } else if (tl !== null) { t = tl; pt = 1; sph = 2; }
+            }
             if (t !== null && t < bestT) { bestT = t; best = n; part = pt; bestSph = sph; }
             // balas que pasan cerca asustan a los policías
             if (LAW[n.kind] && t === null) {
@@ -10214,6 +11169,7 @@ function fireHitscan(w) {
             burst(_p.clone(), 0xa01010, part === 2 ? 14 : 6, part === 2 ? 3.5 : 2.5, 0.04, 0.5, 1);
             if (pi === 0) impactSound("flesh", _p);
             bloodMist(_p, _d, part === 2 ? 1.6 : 1);
+            if (pi < 2) bloodSpray(_p.clone(), _d.clone(), part === 2 ? 14 : 7);
             const zone = npcHitZone(best, _p, bestSph, _o, _d);
             addWoundMark(best, zone, _p);
             // escopeta de cerca o francotirador: el cuerpo sale volando
@@ -10376,6 +11332,7 @@ function explode(pos, R, big, fromNet, by) {
                 if (fromNet && by) netTo(by, "npcDied", { kind: n.kind, x: np.x, z: np.z });
                 const ex = np.x - pos.x, ez = np.z - pos.z, el = Math.hypot(ex, ez) || 1;
                 blastNpc(n, { x: ex / el, z: ez / el }, 4 + 11 * (1 - d / R), 4 + 6 * (1 - d / R));
+                if (d < R * 0.6) goreOnDeath(n, { blast: true, dir: v3(ex / el, 0.5, ez / el) });
             } else { scareNpc(n, 5); npcHitReact(n, "torso", { x: np.x - pos.x, y: 0, z: np.z - pos.z }, 1.2); }
         }
     }
@@ -10714,7 +11671,7 @@ function tryPunch() {
         }
     }
     setTimeout(() => {
-        if (best && best.alive) punchNpc(best, fx, fz);
+        if (best && best.alive) { if (fromBehind(best, fx, fz) && npcUnaware(best)) meleeStrike(best, "fists", fx, fz, null); else punchNpc(best, fx, fz); }
         else if (hitRemote) { netEmit("punch", { to: hitRemote.id, dmg: 12, dx: fx, dz: fz }); punchSound(); }
     }, 110);
 }
@@ -10768,7 +11725,7 @@ function updateFists(dt) {
     if (!fists) return;
     if (updateHandAction()) return;
     punchT = Math.max(0, punchT - dt);
-    const show = !equipped && !inCar() && !dead && (punchT > 0 || elapsed - nextPunchAt < 0.8);
+    const show = !equipped && !meleeEq && !inCar() && !dead && (punchT > 0 || elapsed - nextPunchAt < 0.8);
     fists.visible = show;
     if (!show) return;
     for (const arm of fists.children) {
@@ -10783,6 +11740,521 @@ function updateFists(dt) {
         arm.position.set(b.x - sd * 0.12 * k, b.y + 0.07 * k + bob, b.z - 0.3 * k);
         arm.rotation.set(0.1 - 0.15 * k, -sd * (0.12 + 0.25 * k), sd * 0.25);
     }
+}
+
+
+// =====================================================================
+// ARMAS CUERPO A CUERPO (bate, cuchillo, machete), SIGILO Y NOQUEOS
+//  · Tecla 7: sacar / cambiar de arma blanca. Clic: golpe.
+//  · Tecla C: agacharte. Agachado haces menos ruido y te ven menos.
+//  · Por la espalda y sin que te vea: el bate y los puños noquean de un golpe,
+//    el cuchillo mata sin ruido y el machete corta la cabeza.
+// =====================================================================
+const MELEE = {
+    bat:     { name: "Bate de béisbol", dmg: 48, reach: 2.25, rate: 0.62, swing: 0.36, price: 350 },
+    knife:   { name: "Cuchillo", dmg: 62, reach: 1.75, rate: 0.42, swing: 0.26, price: 500 },
+    machete: { name: "Machete", dmg: 95, reach: 2.15, rate: 0.72, swing: 0.38, price: 900 }
+};
+const MELEE_ORDER = ["bat", "knife", "machete"];
+let handVM = null;
+let meleeEq = null, meleeT = 0, meleeNext = 0, meleeVM = null, meleeHitDone = false, meleeSide = 1;
+let crouched = false, crouchK = 0;
+
+function cycleMelee() {
+    if (dead || uiOpen || inCar()) return;
+    const own = MELEE_ORDER.filter((k) => inv.melee && inv.melee[k]);
+    if (!own.length) { toast("No tienes armas blancas. Compra un bate, cuchillo o machete en la Armería (tecla 7)", 3); return; }
+    const i = own.indexOf(meleeEq);
+    const next = i < 0 ? own[0] : (i + 1 < own.length ? own[i + 1] : null);
+    holster();
+    meleeEq = next;
+    if (meleeEq) { toast(MELEE[meleeEq].name + " · clic para golpear · por la espalda y agachado (C) es más efectivo", 2.5); mechClick(900, 0.12); }
+}
+
+function toggleCrouch() {
+    if (dead || inCar() || uiOpen) return;
+    crouched = !crouched;
+    toast(crouched ? "🤫 Agachado: caminas en silencio y te ven menos" : "De pie", 1.4);
+}
+
+// Arma blanca en la mano (vista en primera persona)
+function buildMeleeVM() {
+    if (meleeVM || !vmRoot) return;
+    const skinM = new THREE.MeshStandardMaterial({ color: (profile && profile.outfit && profile.outfit.skin) || 0xd9a070, roughness: 0.65 });
+    const sleeveM = new THREE.MeshStandardMaterial({ color: profileShirt(), roughness: 0.9 });
+    sleeveM.userData.sleeve = true;
+    meleeVM = new THREE.Group();
+    const arm = new THREE.Group();
+    const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.046, 0.36, 10), sleeveM);
+    fore.rotation.x = Math.PI / 2; fore.position.z = 0.18;
+    const fist = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.075, 0.1), skinM);
+    arm.add(fore, fist);
+    meleeVM.add(arm);
+    meleeVM.userData.arm = arm;
+    const wood = new THREE.MeshStandardMaterial({ color: 0xb88a55, roughness: 0.55 });
+    const grip = new THREE.MeshStandardMaterial({ color: 0x1b1b1d, roughness: 0.8 });
+    const steel = new THREE.MeshStandardMaterial({ color: 0xc9ced4, metalness: 0.9, roughness: 0.22 });
+    const blood = new THREE.MeshStandardMaterial({ color: 0x5a0606, roughness: 0.3, transparent: true, opacity: 0 });
+    const W = {};
+    // bate: se toma del mango y la punta gruesa va hacia arriba
+    const bat = new THREE.Group();
+    const bb = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.016, 0.82, 12), wood); bb.position.y = 0.36; bat.add(bb);
+    const bh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.16, 10), grip); bh.position.y = -0.02; bat.add(bh);
+    const bk = new THREE.Mesh(new THREE.SphereGeometry(0.024, 10, 6), grip); bk.position.y = -0.1; bat.add(bk);
+    W.bat = bat;
+    // cuchillo
+    const kn = new THREE.Group();
+    const kb = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.2, 0.032), steel); kb.position.set(0, 0.15, 0.004); kn.add(kb);
+    const kt = new THREE.Mesh(new THREE.ConeGeometry(0.018, 0.05, 4), steel); kt.scale.set(0.3, 1, 1); kt.position.set(0, 0.27, 0.004); kn.add(kt);
+    const kh = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.11, 0.03), grip); kh.position.y = 0; kn.add(kh);
+    const kg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.012, 0.05), steel); kg.position.y = 0.058; kn.add(kg);
+    W.knife = kn;
+    // machete
+    const mc = new THREE.Group();
+    const mb = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.5, 0.06), steel); mb.position.set(0, 0.32, 0.01); mc.add(mb);
+    const mt = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.08, 0.075), steel); mt.position.set(0, 0.56, 0.018); mt.rotation.x = 0.35; mc.add(mt);
+    const mh = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.14, 0.034), new THREE.MeshStandardMaterial({ color: 0x4a2f1c, roughness: 0.7 })); mc.add(mh);
+    W.machete = mc;
+    for (const k in W) {
+        const g = W[k];
+        // manchas de sangre que aparecen al usarla
+        const sp = new THREE.Mesh(new THREE.BoxGeometry(k === "bat" ? 0.072 : 0.01, k === "bat" ? 0.3 : 0.18, k === "bat" ? 0.072 : 0.05), blood.clone());
+        sp.position.y = k === "bat" ? 0.55 : (k === "knife" ? 0.17 : 0.4);
+        g.add(sp);
+        g.userData.blood = sp.material;
+        g.rotation.x = -0.1;
+        g.scale.setScalar(k === "bat" ? 0.78 : 0.9);
+        g.visible = false;
+        arm.add(g);
+    }
+    meleeVM.userData.W = W;
+    meleeVM.visible = false;
+    vmRoot.add(meleeVM);
+}
+
+function swingMelee() {
+    const M = MELEE[meleeEq];
+    if (!M || elapsed < meleeNext || inCar() || dead || uiOpen) return;
+    buildMeleeVM();
+    meleeNext = elapsed + M.rate;
+    meleeT = M.swing;
+    meleeHitDone = false;
+    meleeSide = -meleeSide;
+    // silbido del golpe
+    if (actx) noiseHit(actx.currentTime, 0.16, 0.12, "bandpass", meleeEq === "bat" ? 700 : 2200, 1.4);
+}
+
+// ¿Lo agarraste desprevenido y por la espalda?
+function npcUnaware(n) {
+    if (n.kind === "guard" || n.kind === "thug") return !n.alerted;
+    if (LAW[n.kind]) return !n.sees && wanted === 0;
+    return !(n.fleeT > 0) && !(n.handsT > 0) && !(n.cowerT > 0);
+}
+function fromBehind(n, fx, fz) {
+    const r = n.group.rotation.y;
+    return (-Math.sin(r)) * fx + (-Math.cos(r)) * fz > 0.35;
+}
+
+function meleeHitCheck() {
+    const M = MELEE[meleeEq];
+    if (!M) return;
+    const fx = -Math.sin(viewYaw), fz = -Math.cos(viewYaw), pp = player.position;
+    let best = null, bestD = M.reach;
+    for (const n of npcs) {
+        if (!n.alive) continue;
+        const p = n.group.position;
+        const dx = p.x - pp.x, dz = p.z - pp.z, d = Math.hypot(dx, dz);
+        if (d > bestD || Math.abs(p.y - pp.y) > 1.3) continue;
+        if ((dx * fx + dz * fz) / (d || 1) < 0.45) continue;
+        best = n; bestD = d;
+    }
+    if (best) { meleeStrike(best, meleeEq, fx, fz, null); return; }
+    if (netOn) {
+        for (const r of remotes.values()) {
+            if (!r.s || r.s.dead || r.car || r.s.lim) continue;
+            const dx = r.x - pp.x, dz = r.z - pp.z, d = Math.hypot(dx, dz);
+            if (d < M.reach && (dx * fx + dz * fz) / (d || 1) > 0.45) {
+                netEmit("punch", { to: r.id, dmg: Math.round(M.dmg * 0.45), dx: fx, dz: fz });
+                meleeImpactSound(meleeEq, true);
+                bloodSpray(v3(r.x, r.y + 1.3, r.z), v3(fx, 0.2, fz), 10);
+                return;
+            }
+        }
+    }
+    // contra la pared
+    _o.set(pp.x, pp.y + 1.5, pp.z); _d.set(fx, 0, fz);
+    if (wallDistance(_o, _d, M.reach) < M.reach - 0.05) {
+        meleeImpactSound(meleeEq, false);
+        burst(v3(pp.x + fx * (M.reach - 0.3), pp.y + 1.4, pp.z + fz * (M.reach - 0.3)), 0xd8d0c0, 3, 1.5, 0.02, 0.2, 0.5);
+    }
+}
+
+function meleeImpactSound(w, flesh) {
+    if (w === "bat") { noiseBurst(0.1, flesh ? 0.6 : 0.4, flesh ? 300 : 900); tone(flesh ? 90 : 200, 0.1, 0.12, "triangle"); }
+    else if (flesh) { noiseBurst(0.12, 0.45, 1600); tone(180, 0.06, 0.05, "sawtooth"); }
+    else { tone(2400, 0.08, 0.05, "triangle"); tone(3200, 0.12, 0.03, "triangle", 0.02); }
+}
+
+// Golpe con arma blanca (o puños por la espalda: w = "fists")
+function meleeStrike(n, w, fx, fz, by) {
+    const local = !by;
+    const p = n.group.position;
+    const back = fromBehind(n, fx, fz), sneaky = back && npcUnaware(n);
+    if (local) {
+        meleeImpactSound(w, true);
+        hitT = 0.15; hitColor = "#ffffff";
+        if (meleeVM && meleeVM.userData.W[w]) meleeVM.userData.W[w].userData.blood.opacity = Math.min(0.95, meleeVM.userData.W[w].userData.blood.opacity + (w === "bat" ? 0.2 : 0.35));
+    }
+    if (n.puppet) {
+        netTo(n.owner, "npcMelee", { id: n.nid, w, fx, fz });
+        if (w !== "fists") bloodSpray(v3(p.x, p.y + 1.35, p.z), v3(fx, 0.25, fz), w === "bat" ? 6 : 12);
+        n.netHitAt = elapsed;
+        return;
+    }
+    const hitY = p.y + (n.crouch > 0.5 ? 1.0 : 1.4);
+    if (w !== "fists") bloodSpray(v3(p.x, hitY, p.z), v3(fx, 0.25, fz), w === "bat" ? 8 : 16);
+    // ---- por la espalda y sin que te vea ----
+    if (sneaky) {
+        if (w === "bat" || w === "fists") { knockOut(n, fx, fz, by); if (local) { toast("💤 ¡Noqueado!", 1.5); hitMarker(true); } return; }
+        if (w === "knife") {
+            killNpc(n, local, { type: "collapse" });
+            n.quietKill = true;
+            if (by) netTo(by, "npcDied", { kind: n.kind, x: p.x, z: p.z });
+            if (local) { toast("🔪 Eliminado en silencio", 1.5); hitMarker(true); }
+            return;
+        }
+        if (w === "machete") {
+            killNpc(n, local, { type: "collapse" });
+            severLimb(n, "head", v3(fx, 0.4, fz), true);
+            if (by) netTo(by, "npcDied", { kind: n.kind, x: p.x, z: p.z });
+            if (local) { toast("¡Decapitado!", 1.5); hitMarker(true); }
+            return;
+        }
+    }
+    const M = MELEE[w] || { dmg: 34 };
+    n.hp -= M.dmg * (back ? 1.3 : 1);
+    if (n.kind === "guard" || n.kind === "thug") { n.alerted = true; n.calm = false; }
+    if (LAW[n.kind]) { n.thinkT = 0; if (wanted === 0 && local) triggerAlarm(2, 0, "¡Atacaste a un policía!"); }
+    if (n.hp <= 0) {
+        if (w === "machete") {
+            // corta lo que alcanzó: cabeza, un brazo o una pierna
+            const r = Math.random();
+            const limb = r < 0.34 ? "head" : (r < 0.62 ? (Math.random() < 0.5 ? "armL" : "armR") : (r < 0.82 ? (Math.random() < 0.5 ? "legL" : "legR") : null));
+            killNpc(n, local, { type: limb === "head" ? "collapse" : pickDeath(n, "torso", { x: fx, y: 0, z: fz }) });
+            if (limb) severLimb(n, limb, v3(fx, 0.35, fz), true);
+            if (local && limb === "head") toast("¡Decapitado!", 1.4);
+        } else if (w === "bat") {
+            killNpc(n, local, { type: "collapse" });
+            startRagdoll(n, fx * 5, 2.4, fz * 5, 0.7);
+        } else {
+            killNpc(n, local, { type: pickDeath(n, "torso", { x: fx, y: 0, z: fz }) });
+        }
+        if (by) netTo(by, "npcDied", { kind: n.kind, x: p.x, z: p.z });
+        if (local) hitMarker(true);
+        return;
+    }
+    if (local) hitMarker(false);
+    n.stagger = 0.5;
+    npcHitReact(n, Math.random() < 0.5 ? "torso" : (Math.random() < 0.5 ? "armL" : "armR"), { x: fx, y: 0, z: fz }, w === "bat" ? 1.3 : 0.9);
+    if (w !== "bat") addWoundMark(n, "torso", v3(p.x, hitY, p.z));
+    if (n.kind === "civilian" || n.kind === "shop") { n.fleeT = 8; n.handsT = 0; panicNpc(n, 8); }
+    if (n.kind === "civilian" && wanted === 0 && local && Math.random() < 0.5) triggerAlarm(1, 35, "Alguien vio la pelea y llamó a la policía");
+}
+function onNpcMelee(e) {
+    const n = ownedNpc(e.id);
+    if (!n || !n.alive) return;
+    meleeStrike(n, e.w, e.fx, e.fz, e.from);
+}
+
+// Noqueado: se cae y ya no se levanta (no cuenta como muerto, no deja charco de sangre)
+function knockOut(n, fx, fz, by) {
+    n.ko = true;
+    killNpc(n, false, { type: "collapse" });
+    startRagdoll(n, fx * 2.2, 1.2, fz * 2.2, 0.45);
+    if (by) netTo(by, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z, ko: 1 });
+    const p0 = n.group.position;
+    // si alguien lo vio, llaman a la policía
+    if (!by && wanted === 0) {
+        const seen = npcs.some((o) => o !== n && o.alive && (o.kind === "civilian" || o.kind === "shop") && Math.hypot(o.group.position.x - p0.x, o.group.position.z - p0.z) < 12);
+        if (LAW[n.kind]) triggerAlarm(2, 20, "Noqueaste a un policía");
+        else if (seen) triggerAlarm(1, 35, "Alguien vio que golpeaste a una persona");
+    }
+    if (n.shop) n.shop.threatT = Math.max(n.shop.threatT || 0, 4);
+}
+
+// Mano con arma blanca en primera persona
+function updateMeleeVM(dt) {
+    if (!meleeVM && !meleeEq) return;
+    buildMeleeVM();
+    if (meleeEq && !MELEE[meleeEq]) meleeEq = null;
+    const show = !!meleeEq && !equipped && !dead && !inCar() && !handsBusy();
+    meleeVM.visible = show;
+    if (!show) return;
+    const W = meleeVM.userData.W;
+    for (const k in W) W[k].visible = k === meleeEq;
+    for (const k in W) W[k].userData.blood.opacity = Math.max(0, W[k].userData.blood.opacity - dt * 0.01);
+    const M = MELEE[meleeEq];
+    let u = 0;
+    if (meleeT > 0) {
+        meleeT -= dt;
+        u = 1 - Math.max(0, meleeT) / M.swing;
+        if (!meleeHitDone && u > 0.42) { meleeHitDone = true; meleeHitCheck(); }
+    }
+    const arm = meleeVM.userData.arm;
+    const bob = Math.sin(elapsed * (keys["shift"] ? 13 : 9)) * 0.012 * (playerMoving ? 1 : 0.2);
+    // reposo: arma al hombro derecho; golpe: de arriba-derecha hacia abajo-izquierda (el cuchillo pica de frente)
+    let x = 0.27, y = -0.3 + bob, z = -0.56, rx = 0.15, ry = 0.1, rz = -0.3;
+    if (u > 0) {
+        if (meleeEq === "knife") {
+            const k = u < 0.4 ? u / 0.4 : 1 - (u - 0.4) / 0.6;
+            const kk = k * k * (3 - 2 * k);
+            z -= 0.3 * kk; x -= 0.14 * kk; y += 0.1 * kk; rx = 0.15 - 1.3 * kk; rz = -0.3 + 0.25 * kk;
+        } else {
+            const a = u < 0.3 ? -u / 0.3 : (u < 0.62 ? -1 + (u - 0.3) / 0.32 * 2.4 : 1.4 - (u - 0.62) / 0.38 * 1.4);
+            const s = meleeSide;
+            x = 0.27 - 0.34 * Math.max(0, a) * 0.6 + 0.08 * Math.min(0, a) * -1;
+            y = -0.3 + 0.18 * Math.min(0, a) * -1 - 0.06 * Math.max(0, a);
+            z = -0.56 - 0.1 * Math.max(0, a);
+            rz = -0.3 + (s > 0 ? 1.45 : 1.1) * Math.max(0, a) - 0.5 * Math.min(0, a) * -1;
+            rx = 0.15 - 0.6 * Math.max(0, a) + 0.4 * Math.min(0, a) * -1;
+            ry = 0.1 + 0.4 * Math.max(0, a);
+        }
+    }
+    arm.position.set(x, y, z);
+    arm.rotation.set(rx, ry, rz);
+}
+
+// =====================================================================
+// SANGRE: chorros, salpicaduras en el piso y en las paredes, y partes cortadas
+// =====================================================================
+let splatTex = null;
+const splats = [];
+function splatTexture() {
+    if (splatTex) return splatTex;
+    splatTex = canvasTex(128, 128, (g) => {
+        g.clearRect(0, 0, 128, 128);
+        const R = mulberry32(77);
+        for (let i = 0; i < 14; i++) {
+            const a = R() * 6.28, d = R() * 40, r = 4 + R() * (i < 3 ? 22 : 9);
+            const x = 64 + Math.cos(a) * d, y = 64 + Math.sin(a) * d;
+            g.fillStyle = "rgba(" + (60 + R() * 30 | 0) + ",4,4," + (0.75 + R() * 0.2) + ")";
+            g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+        }
+        for (let i = 0; i < 10; i++) {   // gotitas sueltas
+            const a = R() * 6.28, d = 40 + R() * 20;
+            g.fillStyle = "rgba(70,5,5,0.8)";
+            g.beginPath(); g.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 1 + R() * 3, 0, Math.PI * 2); g.fill();
+        }
+    });
+    return splatTex;
+}
+let splatMat = null;
+const splatGeo = new THREE.PlaneGeometry(1, 1);
+// mancha de sangre en una superficie (normal n)
+function bloodSplat(p, n, size) {
+    if (!splatMat) splatMat = new THREE.MeshStandardMaterial({ map: splatTexture(), transparent: true, depthWrite: false, roughness: 0.25, metalness: 0.1, polygonOffset: true, polygonOffsetFactor: -4 });
+    const m = new THREE.Mesh(splatGeo, splatMat);
+    m.position.set(p.x + n[0] * 0.015, p.y + n[1] * 0.015, p.z + n[2] * 0.015);
+    m.lookAt(m.position.x + n[0], m.position.y + n[1], m.position.z + n[2]);
+    m.rotateZ(Math.random() * 6.28);
+    m.scale.setScalar(size || 0.6);
+    scene.add(m);
+    splats.push(m);
+    if (splats.length > 90) { const o = splats.shift(); scene.remove(o); }
+}
+// chorro de sangre: gotas que caen y manchan el piso o la pared que tengan detrás
+function bloodSpray(p, dir, count) {
+    count = count || 10;
+    const mt = basic(0x7a0808);
+    let walled = false;
+    for (let i = 0; i < count; i++) {
+        const m = new THREE.Mesh(particleGeo, mt);
+        m.position.copy(p);
+        m.scale.setScalar(rnd(0.02, 0.05));
+        const vel = v3(dir.x * rnd(1.5, 4.5) + rnd(-1, 1), dir.y * 2 + rnd(0.2, 2.2), dir.z * rnd(1.5, 4.5) + rnd(-1, 1));
+        scene.add(m);
+        let stuck = false;
+        effects.push({
+            obj: m, t: 0, life: 1.6,
+            update: (e, dt) => {
+                if (stuck) return;
+                vel.y -= 9.8 * dt;
+                e.obj.position.addScaledVector(vel, dt);
+                const fy = floorHeight(e.obj.position.x, e.obj.position.z, e.obj.position.y + 0.3);
+                if (e.obj.position.y <= fy + 0.02) {
+                    stuck = true;
+                    e.obj.visible = false;
+                    if (Math.random() < 0.35) bloodSplat(v3(e.obj.position.x, fy + 0.012, e.obj.position.z), [0, 1, 0], rnd(0.18, 0.4));
+                }
+            }
+        });
+    }
+    // mancha en la pared de atrás (si hay una cerca)
+    _o.copy(p); _d.set(dir.x, 0, dir.z).normalize();
+    const t = wallDistance(_o, _d, 2.6);
+    if (t < 2.55 && lastRayCollider && !lastRayCollider.carRef) {
+        const hp = v3(p.x + _d.x * t, p.y + rnd(-0.3, 0.2), p.z + _d.z * t);
+        bloodSplat(hp, hitNormal(lastRayCollider, hp), rnd(0.5, 0.9));
+        walled = true;
+    }
+    return walled;
+}
+
+// ---------- DESMEMBRAMIENTO ----------
+// Se encoge el hueso (la parte desaparece del cuerpo) y sale volando una copia de esa parte.
+const LIMB_BONES = {
+    head: ["head"], armL: ["upL", "foL", "haL"], armR: ["upR", "foR", "haR"],
+    legL: ["thL", "shinL", "footL"], legR: ["thR", "shinR", "footR"]
+};
+const limbCache = new Map();
+const severed = [];
+let stumpMat = null;
+const stumpGeo = new THREE.SphereGeometry(1, 10, 7);
+
+function limbGeometries(h, limb) {
+    const meshes = h.meshes || [h.mesh];
+    const key = (h.gente || "k") + "|" + limb + "|" + meshes.map((m) => m.geometry.uuid).join(",");
+    if (limbCache.has(key)) return limbCache.get(key);
+    const set = new Set(LIMB_BONES[limb].map((b) => HUMAN_BONES.indexOf(b)));
+    const rootIdx = HUMAN_BONES.indexOf(LIMB_BONES[limb][0]);
+    const out = [];
+    for (let mi = 0; mi < meshes.length; mi++) {
+        const m = meshes[mi], g = m.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight;
+        if (!si || !sw || !m.skeleton) continue;
+        // posición del hueso en la pose de reposo (para que la parte quede centrada en él)
+        const inv = m.skeleton.boneInverses[rootIdx];
+        const jp = new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().copy(inv).invert());
+        const dom = (i) => {
+            let b = si.getX(i), w = sw.getX(i);
+            if (sw.getY(i) > w) { b = si.getY(i); w = sw.getY(i); }
+            if (sw.getZ(i) > w) { b = si.getZ(i); w = sw.getZ(i); }
+            if (sw.getW(i) > w) { b = si.getW(i); }
+            return b;
+        };
+        const idx = g.index, n = idx ? idx.count : g.attributes.position.count;
+        const keep = [];
+        for (let t = 0; t < n; t += 3) {
+            const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2;
+            if (set.has(dom(a)) && set.has(dom(b)) && set.has(dom(c))) keep.push(a, b, c);
+        }
+        if (!keep.length) continue;
+        const ng = new THREE.BufferGeometry();
+        for (const name in g.attributes) {
+            if (name === "skinIndex" || name === "skinWeight") continue;
+            const src = g.attributes[name], isz = src.itemSize;
+            const arr = new Float32Array(keep.length * isz);
+            for (let i = 0; i < keep.length; i++) for (let k = 0; k < isz; k++) arr[i * isz + k] = src.getComponent(keep[i], k);
+            ng.setAttribute(name, new THREE.BufferAttribute(arr, isz));
+        }
+        ng.translate(-jp.x, -jp.y, -jp.z);
+        ng.computeBoundingSphere();
+        out.push({ mi, geo: ng });
+    }
+    limbCache.set(key, out);
+    return out;
+}
+
+function severLimb(n, limb, dir, broadcast) {
+    if (!n || !n.h || !n.h.bones || !LIMB_BONES[limb]) return;
+    n.cut = n.cut || {};
+    if (n.cut[limb]) return;
+    n.cut[limb] = true;
+    const B = n.h.bones, root = B[LIMB_BONES[limb][0]];
+    n.group.updateMatrixWorld(true);
+    // la parte que sale volando
+    const geos = limbGeometries(n.h, limb);
+    const meshes = n.h.meshes || [n.h.mesh];
+    const piece = new THREE.Group();
+    for (const it of geos) {
+        const mm = new THREE.Mesh(it.geo, meshes[it.mi].material);
+        mm.castShadow = true;
+        piece.add(mm);
+    }
+    const ps = new THREE.Vector3(), pq = new THREE.Quaternion(), pc = new THREE.Vector3();
+    root.matrixWorld.decompose(ps, pq, pc);
+    piece.position.copy(ps); piece.quaternion.copy(pq); piece.scale.copy(pc);
+    // muñón rojo en la herida
+    if (!stumpMat) stumpMat = new THREE.MeshStandardMaterial({ color: 0x6a0707, roughness: 0.35, emissive: 0x200000 });
+    const capR = limb === "head" ? 0.075 : (limb[0] === "a" ? 0.055 : 0.08);
+    const cap = new THREE.Mesh(stumpGeo, stumpMat);
+    cap.scale.set(capR, capR * 0.6, capR);
+    cap.position.copy(root.position);
+    root.parent.add(cap);
+    // en la pieza también
+    const cap2 = new THREE.Mesh(stumpGeo, stumpMat);
+    cap2.scale.set(capR / pc.x, capR * 0.6 / pc.x, capR / pc.x);
+    piece.add(cap2);
+    root.scale.setScalar(0.0001);
+    if (limb === "head" && n.gun) n.gun.visible = false;
+    scene.add(piece);
+    const v = v3(dir.x * rnd(2.5, 4.5), Math.max(2.2, (dir.y || 0) * 4 + rnd(1.5, 3.2)), dir.z * rnd(2.5, 4.5));
+    const S = { obj: piece, v, w: v3(rnd(-9, 9), rnd(-6, 6), rnd(-9, 9)), t: 0, rest: false, splat: false, n, cap };
+    severed.push(S);
+    while (severed.length > 26) { const o = severed.shift(); scene.remove(o.obj); }
+    // chorro de sangre del muñón durante unos segundos
+    n.spurt = { t: 0, cap, limb };
+    const wp = cap.getWorldPosition(v3(0, 0, 0));
+    bloodSpray(wp, v3(dir.x, 0.6, dir.z), 22);
+    if (actx) { noiseBurst(0.18, 0.5, 500); tone(70, 0.18, 0.12, "sawtooth"); }
+    if (broadcast && netOn) netEmit("sever", { o: n.puppet ? n.owner : myId, id: n.wid !== undefined ? null : n.nid, wid: n.wid, limb, d: [+dir.x.toFixed(2), +(dir.y || 0).toFixed(2), +dir.z.toFixed(2)] });
+}
+function onSever(e) {
+    let n = null;
+    if (e.wid !== undefined && e.wid !== null) n = npcs.find((o) => o.wid === e.wid);
+    else if (e.o === myId) n = ownedNpc(e.id);
+    else n = puppets.get(e.o + ":" + e.id);
+    if (n) severLimb(n, e.limb, v3(e.d[0], e.d[1], e.d[2]), false);
+}
+
+function updateGore(dt) {
+    for (let i = severed.length - 1; i >= 0; i--) {
+        const S = severed[i];
+        S.t += dt;
+        if (S.t > 40 || (S.n && S.n.removed && S.t > 5)) { scene.remove(S.obj); severed.splice(i, 1); continue; }
+        if (S.rest) continue;
+        const o = S.obj;
+        S.v.y -= 9.8 * dt;
+        o.position.addScaledVector(S.v, dt);
+        o.rotation.x += S.w.x * dt; o.rotation.y += S.w.y * dt; o.rotation.z += S.w.z * dt;
+        const fy = floorHeight(o.position.x, o.position.z, o.position.y + 0.3) + 0.08;
+        if (o.position.y < fy) {
+            o.position.y = fy;
+            if (!S.splat) { S.splat = true; bloodSplat(v3(o.position.x, fy - 0.07, o.position.z), [0, 1, 0], rnd(0.4, 0.7)); }
+            if (Math.abs(S.v.y) < 1.2) { S.rest = true; continue; }
+            S.v.y *= -0.3; S.v.x *= 0.55; S.v.z *= 0.55; S.w.multiplyScalar(0.5);
+            if (actx && Math.hypot(o.position.x - camera.position.x, o.position.z - camera.position.z) < 25) noiseBurst(0.05, 0.15, 300);
+        }
+        // que no atraviese paredes
+        if (pointBlocked(o.position.x, o.position.z, o.position.y)) { S.v.x *= -0.4; S.v.z *= -0.4; o.position.x += S.v.x * dt * 2; o.position.z += S.v.z * dt * 2; }
+    }
+    // muñones que siguen sangrando
+    for (const n of npcs) {
+        if (!n.spurt || n.removed) continue;
+        const sp = n.spurt;
+        sp.t += dt;
+        if (sp.t > 3.2) { n.spurt = null; continue; }
+        sp.acc = (sp.acc || 0) + dt;
+        if (sp.acc > 0.07) {
+            sp.acc = 0;
+            const wp = sp.cap.getWorldPosition(v3(0, 0, 0));
+            const up = v3(0, 1, 0).applyQuaternion(sp.cap.parent.getWorldQuaternion(new THREE.Quaternion()));
+            const k = Math.max(0.2, 1 - sp.t / 3.2) * (0.6 + 0.4 * Math.abs(Math.sin(sp.t * 7)));   // late como el corazón
+            bloodSpray(wp, v3(up.x * k, up.y * k + 0.2, up.z * k), 3);
+        }
+    }
+}
+
+// Después de morir: si fue con escopeta de cerca, francotirador o explosión, puede volar una parte
+function goreOnDeath(n, I) {
+    if (!n.h || !n.h.bones) return;
+    const w = I.weapon, d = I.dir || v3(0, 0, 1);
+    let limb = null;
+    const z = I.zone;
+    if (I.blast && !w) limb = Math.random() < 0.6 ? pick(["armL", "armR", "legL", "legR", "head"]) : null;
+    else if (w === "sniper") limb = z === "head" ? "head" : (/arm|leg/.test(z || "") && Math.random() < 0.6 ? z : null);
+    else if (w === "shotgun" && I.blast) limb = z === "head" ? "head" : (/arm|leg/.test(z || "") && Math.random() < 0.7 ? z : (Math.random() < 0.25 ? pick(["armL", "armR"]) : null));
+    else if (z === "head" && (w === "rifle") && Math.random() < 0.15) limb = "head";
+    if (limb) severLimb(n, limb, v3(d.x, 0.3, d.z), true);
 }
 
 // =====================================================================
@@ -10945,7 +12417,8 @@ function addShopDoorAndBackRoom(ctx) {
     const RW = type === "super" ? 6.2 : (type === "jewel" ? 6 : (type === "gas" ? 4.2 : 5.0));
     const RD = type === "super" ? 6 : (type === "jewel" ? 4.0 : (type === "gas" ? 4.0 : 5.4));
     const xo = sg * (w / 2 - t), xi = sg * (w / 2 - t - RW), zb = -(d / 2 - t), zf = zb + RD;
-    const wallM = pbrBoxMat("yeso", 2, 0xe9e4da, 0.9);
+    const ROOM_COL = { "24h": 0xcfd8c4, super: 0xb9bdc2, jewel: 0x6a3040, gas: 0xd9c9a3 };
+    const wallM = pbrBoxMat("yeso", 2, ROOM_COL[type] || 0xe9e4da, 0.9);
     const WT = 0.22, DWr = 1.5, zd = (zb + zf) / 2;
     // pared del frente del cuarto (completa) y pared de lado con hueco para la puerta
     box((xo + xi) / 2, hi / 2, zf, Math.abs(xo - xi) + WT, hi, WT, wallM, true, hi);
@@ -11107,8 +12580,326 @@ function addShopDoorAndBackRoom(ctx) {
         }
     });
     // cajas de mercancía para que el cuarto no se vea vacío
-    for (let i = 0; i < 3; i++) box(xi + sg * 0.6, 0.3 + i * 0.55, zb + 0.6 + (i % 2) * 0.1, 0.8, 0.55, 0.8, mat(0xb08a5a), false);
+    for (let i = 0; i < 3; i++) box(xi + sg * 0.45, 0.3 + i * 0.55, zb + 0.6 + (i % 2) * 0.1, 0.7, 0.55, 0.8, mat(0xb08a5a), false);
     shop.backRoom = { minx: Math.min(xo, xi), maxx: Math.max(xo, xi), door: bdoor };
+    const c1 = L2W(xo, zb), c2 = L2W(xi, zf);
+    shop.backRect = { minX: Math.min(c1.x, c2.x), maxX: Math.max(c1.x, c2.x), minZ: Math.min(c1.z, c2.z), maxZ: Math.max(c1.z, c2.z) };
+    if (shop.cfg && (type === "24h" || type === "super" || type === "jewel" || type === "gas")) addBackEntrance(ctx, { xo, xi, zb, zf, sg });
+}
+
+
+// =====================================================================
+// PARTE TRASERA DE LAS TIENDAS: puerta de servicio por fuera (ganzúa o patada),
+// papelito con la clave, mercancía en la bodega, guardia y decoración distinta.
+// =====================================================================
+const BACK_LOOT = {
+    "24h": [["Cartones de cigarros", "mercancia", [450, 750]], ["Caja de licores", "mercancia", [350, 600]]],
+    "super": [["Pantallas y consolas en caja", "mercancia", [1100, 1700]], ["Tarimas con licor", "mercancia", [700, 1100]], ["Cajas de cigarros", "mercancia", [500, 800]]],
+    "jewel": [["Joyas del taller", "joyas", [2400, 3600]], ["Charola de anillos", "joyas", [1500, 2300]]],
+    "gas": [["Cartones de cigarros", "mercancia", [400, 650]], ["Billetes de lotería", "mercancia", [300, 500]]]
+};
+const backDoors = [];
+const ROOM_COL2 = { "24h": 0xdfe6d6, super: 0xcdd1d6, jewel: 0x7a3a4a, gas: 0xe6d8b6 };
+// posición de la puerta de servicio (en la pared de atrás, dentro del cuarto)
+function backDoorX(type, w, t, mir) {
+    const sg = type === "jewel" ? 1 : -mir;
+    const RW = type === "super" ? 6.2 : (type === "jewel" ? 6 : (type === "gas" ? 4.2 : 5.0));
+    return sg * (w / 2 - t - RW / 2) - sg * 0.55;
+}
+
+function addBackEntrance(ctx, R) {
+    const { g, box, L2W, w, d, t, hi, type, shop, odd } = ctx;
+    const { xo, xi, zb, zf, sg } = R;
+    // las cosas de decoración se juntan en una sola malla (menos trabajo para la tarjeta de video)
+    const decor = [];
+    const dbox = (lx, ly, lz, sx, sy, sz, m) => { decor.push(P(UNIT_BOX, m.color.getHex(), lx, ly, lz, 0, 0, 0, sx, sy, sz)); };
+    const bx = backDoorX(type, w, t, ctx.M);
+    const BDW = 1.2, BDH = 2.4, zw = -(d / 2 - t / 2);
+    const steel = mat(type === "jewel" ? 0x3a3f46 : (type === "super" ? 0x6b7a5a : 0x7a6a5a), { metalness: 0.55, roughness: 0.45 });
+    const door = makeHingedDoor(g, L2W, odd, bx - BDW / 2, zw, BDW, BDH, steel, 1, { frame: mat(0xb0b4b8, { metalness: 0.7 }), openAng: Math.PI * 0.55 });
+    door.locked = true;
+    door.shop = shop;
+    shop.backDoor = door;
+    backDoors.push(door);
+    // marco por fuera, luz y letrero
+    dbox(bx, BDH + 0.12, zw - t / 2 - 0.03, BDW + 0.4, 0.14, 0.06, mat(0x9a9ea4, { metalness: 0.6 }), false);
+    const lampM = new THREE.MeshStandardMaterial({ color: 0xfff1c8, emissive: 0xffd890, emissiveIntensity: 0.4 });
+    nightMats.push({ m: lampM, day: 0.4, night: 2.6 });
+    dbox(bx, BDH + 0.55, zw - t / 2 - 0.15, 0.36, 0.18, 0.28, mat(0x2a2c30), false);
+    box(bx, BDH + 0.45, zw - t / 2 - 0.2, 0.28, 0.04, 0.2, lampM, false);
+    const sign = makeSign(type === "jewel" ? "ACCESO RESTRINGIDO" : (type === "super" ? "ANDÉN · ENTREGAS" : "SOLO PERSONAL"), type === "jewel" ? 0x1b2a4a : 0x8c2929, 1.3);
+    sign.position.set(bx + BDW / 2 + 0.95, 1.9, zw - t / 2 - 0.04);
+    sign.rotation.y = Math.PI;
+    g.add(sign);
+    const out = (lx, lz) => L2W(lx, lz);
+    const zo = -d / 2;   // cara de afuera de la pared de atrás
+    // ---- decoración distinta en cada tipo de tienda ----
+    const solid = (lx, ly, lz, sx, sy, sz, m) => box(lx, ly, lz, sx, sy, sz, m, true, ly + sy / 2);
+    const dumpster = (lx, color) => {
+        solid(lx, 0.75, zo - 1.1, 2.2, 1.3, 1.3, mat(color, { roughness: 0.6 }));
+        dbox(lx, 1.45, zo - 1.15, 2.3, 0.1, 1.4, mat(shade(color, 0.7)), false);
+        for (const k of [-0.8, 0.8]) dbox(lx + k, 0.08, zo - 1.1, 0.12, 0.16, 1.2, mat(0x222222), false);
+    };
+    const crates = (lx, lz, n, color) => { for (let i = 0; i < n; i++) solid(lx + (i % 2) * 0.62, 0.27 + Math.floor(i / 2) * 0.52, lz, 0.58, 0.5, 0.58, mat(color)); };
+    const bags = (lx, lz) => { for (let i = 0; i < 3; i++) { const b = new THREE.Mesh(SMALL_SPH, mat(0x1a1a1c, { roughness: 0.35 })); b.scale.set(0.35, 0.3, 0.32); b.position.set(lx + i * 0.45, 0.28, lz + (i % 2) * 0.3); g.add(b); } };
+    const ac = (lx, ly) => { box(lx, ly, zo - 0.4, 1.1, 0.8, 0.7, mat(0xcfd3d6), false); box(lx, ly, zo - 0.76, 0.8, 0.6, 0.02, mat(0x555a60), false); };
+    const pipe = (lx) => { box(lx, hi / 2 + 0.5, zo - 0.12, 0.12, hi + 1, 0.12, mat(0x8a8e94, { metalness: 0.6 }), false); };
+    const far = bx < 0 ? 1 : -1;    // hacia el centro de la pared
+    if (type === "24h") {
+        dumpster(bx + far * 3.2, 0x2f6b3a);
+        crates(bx + far * 5.6, zo - 0.6, 4, 0x2f6fb3);
+        bags(bx + far * 1.6, zo - 0.9);
+        ac(bx - far * 2.3, 3.2);
+        pipe(bx - far * 1.0);
+    } else if (type === "super") {
+        // andén de carga con cortina metálica y tarimas
+        const rx = bx + far * 5.5;
+        dbox(rx, 2.0, zo - 0.05, 3.6, 3.6, 0.1, mat(0x9aa0a6, { metalness: 0.5 }), false);
+        for (let i = 0; i < 9; i++) box(rx, 0.3 + i * 0.4, zo - 0.11, 3.5, 0.04, 0.03, mat(0x7a8086), false);
+        solid(rx, 0.55, zo - 1.2, 4.0, 1.1, 2.4, mat(0x6a6c70));
+        for (const k of [-1.5, 1.5]) dbox(rx + k, 0.6, zo - 2.43, 0.3, 0.5, 0.15, mat(0x1a1a1a), false);
+        for (let i = 0; i < 2; i++) { solid(bx + far * (2.2 + i * 1.3), 0.08, zo - 1.4, 1.2, 0.16, 1.0, mat(0xb08a5a)); crates(bx + far * (1.9 + i * 1.3), zo - 1.4, i ? 2 : 3, 0xc9a77a); }
+        dumpster(bx + far * 9.2, 0x2f5f9a);
+        // carritos del súper amontonados
+        for (let i = 0; i < 3; i++) { const cx = bx - far * (2 + i * 0.35); box(cx, 0.7, zo - 1.0, 0.6, 0.55, 0.9, mat(0xb9bec4, { metalness: 0.7 }), false); box(cx, 0.25, zo - 1.0, 0.5, 0.05, 0.8, mat(0x555555), false); }
+        ac(bx - far * 4.2, 3.6);
+    } else if (type === "jewel") {
+        // puerta blindada: cámara, teclado y ventanita con barrotes
+        const cam = new THREE.Group();
+        const cb = new THREE.Mesh(UNIT_BOX, mat(0xe8e8e8)); cb.scale.set(0.22, 0.18, 0.4); cam.add(cb);
+        const cl = new THREE.Mesh(SMALL_SPH, basic(0x111111)); cl.scale.setScalar(0.07); cl.position.z = -0.2; cam.add(cl);
+        const rl = new THREE.Mesh(SMALL_SPH, basic(0xff2020)); rl.scale.setScalar(0.025); rl.position.set(0.08, 0.06, -0.2); cam.add(rl);
+        cam.position.set(bx - BDW / 2 - 0.5, BDH + 0.6, zo - 0.3); cam.rotation.set(0.35, Math.PI, 0); g.add(cam);
+        dbox(bx + BDW / 2 + 0.32, 1.3, zo - 0.04, 0.22, 0.3, 0.06, mat(0x2a2c30), false);
+        box(bx + BDW / 2 + 0.32, 1.33, zo - 0.08, 0.14, 0.1, 0.02, basic(0x37d07a), false);
+        const wx = bx - far * 2.6;
+        box(wx, 2.2, zo - 0.03, 1.2, 0.8, 0.04, shopGlassMat, false);
+        for (let i = 0; i < 5; i++) box(wx - 0.5 + i * 0.25, 2.2, zo - 0.09, 0.04, 0.85, 0.04, mat(0x2a2a2a, { metalness: 0.7 }), false);
+        for (const k of [1.5, 4.5]) { solid(bx + far * k, 0.4, zo - 0.6, 0.9, 0.8, 0.9, mat(0x6a6460)); g.add(furniturePlant(bx + far * k, 0.8, zo - 0.6, 0.7)); }
+        bags(bx + far * 6.5, zo - 0.8);
+    } else if (type === "gas") {
+        // tambos, llantas y jaula de gas
+        for (let i = 0; i < 4; i++) {
+            const dr = new THREE.Mesh(UNIT_CYL, mat(i % 2 ? 0x2f5f9a : 0xd9a03a, { roughness: 0.5 }));
+            dr.scale.set(0.3, 0.9, 0.3); dr.position.set(bx + far * (1.8 + (i % 2) * 0.65), 0.45, zo - 0.6 - Math.floor(i / 2) * 0.65); g.add(dr);
+        }
+        solid(bx + far * 2.1, 0.45, zo - 0.9, 1.4, 0.9, 1.4, mat(0x000000)).visible = false;
+        for (let i = 0; i < 4; i++) {
+            const ty = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.13, 8, 16), mat(0x1a1a1a, { roughness: 0.8 }));
+            ty.rotation.x = Math.PI / 2; ty.position.set(bx + far * 4.2, 0.13 + i * 0.26, zo - 0.7); g.add(ty);
+        }
+        solid(bx - far * 2.4, 0.9, zo - 0.6, 1.4, 1.8, 0.9, mat(0x7a8086, { metalness: 0.5 }));
+        for (let i = 0; i < 3; i++) { const tk = new THREE.Mesh(UNIT_CYL, mat(0xe8e8e8)); tk.scale.set(0.16, 0.9, 0.16); tk.position.set(bx - far * (2.85 - i * 0.45), 0.6, zo - 0.6); g.add(tk); }
+        dumpster(bx + far * 6.4, 0x6a3a8a);
+    }
+    // que no crezcan árboles frente a la puerta
+    const fa = out(bx - 1.6, zo - 3.5), fb = out(bx + 1.6, zo);
+    footprints.push({ minX: Math.min(fa.x, fb.x), maxX: Math.max(fa.x, fb.x), minZ: Math.min(fa.z, fb.z), maxZ: Math.max(fa.z, fb.z), color: null });
+    mapIcons.push({ x: out(bx, zo - 1).x, z: out(bx, zo - 1).z, type: "backdoor", shop });
+
+    // ---- forzar o patear la puerta (por fuera) ----
+    door.pick = 0;
+    door.outPos = out(bx, zo - 1.1);
+    interactables.push({
+        pos: door.outPos, r: 1.7,
+        prompt: () => {
+            if (door.locked) return "Mantén E: abrir con ganzúa (sin ruido) · X: patear la puerta (suena la alarma)";
+            return door.open ? "E: Cerrar la puerta de servicio" : "E: Abrir la puerta de servicio";
+        },
+        use: () => { if (!door.locked) { door.set(!door.open); doorSound(door.open); } },
+        hold: (dt) => {
+            if (!door.locked) return;
+            door.pick += dt / (type === "jewel" ? 7 : 5);
+            handAction("type");
+            showHold("Forzando la cerradura con la ganzúa…", door.pick);
+            if (Math.random() < dt * 6) tone(2600 + Math.random() * 900, 0.02, 0.03, "square");
+            if (door.pick >= 1) {
+                door.pick = 0;
+                unlockBackDoor(shop, false);
+            }
+        }
+    });
+    interactables.push({
+        pos: L2W(bx, zb + 1.0), r: 1.4,
+        prompt: () => door.locked ? "E: Quitar el seguro y abrir la puerta de servicio" : (door.open ? "E: Cerrar la puerta de servicio" : "E: Abrir la puerta de servicio"),
+        use: () => { if (door.locked) { door.locked = false; door.set(true); doorSound(true); return; } door.set(!door.open); doorSound(door.open); }
+    });
+
+    // ---- adentro: mercancía distinta en cada tienda ----
+    const items = BACK_LOOT[type] || [];
+    shop.backLoot = [];
+    const cxr = (xo + xi) / 2;
+    const spots = [[cxr, zf - 0.55], [xi + sg * 0.8, zf - 0.6], [xi + sg * 0.45, zb + 1.5]];
+    items.forEach((it, i) => {
+        const [lx, lz] = spots[i % spots.length];
+        const L = { name: it[0], kind: it[1], range: it[2], value: 0, taken: false, prog: 0, meshes: [] };
+        const base = type === "jewel" ? 0x3a2a4a : (type === "super" ? 0xc9a77a : 0xb08a5a);
+        if (type === "jewel") {
+            L.meshes.push(box(lx, 0.45, lz, 1.2, 0.9, 0.6, interiorMat("woodDark"), true, 1));
+            for (let k = 0; k < 4; k++) { const gm = new THREE.Mesh(gemGeo, mat(cpick([0x4fd6ff, 0xff4f8b, 0xfff06a, 0xffffff]), { emissive: 0x333333 })); gm.position.set(lx - 0.4 + k * 0.27, 0.98, lz); g.add(gm); L.meshes.push(gm); }
+            const lamp = box(lx + 0.45, 1.25, lz - 0.15, 0.05, 0.6, 0.05, mat(0x222222), false); L.meshes.push(lamp);
+        } else {
+            for (let k = 0; k < (type === "super" ? 4 : 3); k++) L.meshes.push(box(lx + (k % 2) * 0.55 - 0.27, 0.3 + Math.floor(k / 2) * 0.52, lz, 0.5, 0.48, 0.5, mat(k % 2 ? base : shade(base, 0.85)), k === 0, 1));
+        }
+        L.reset = () => { L.taken = false; L.prog = 0; L.value = Math.round(rnd(...L.range) / 10) * 10; L.meshes.forEach((m) => { m.visible = true; }); };
+        L.reset();
+        shop.backLoot.push(L);
+        interactables.push({
+            pos: L2W(lx, lz + (lz > zb + 1.5 ? -0.9 : 0.9)), r: 1.3,
+            prompt: () => L.taken ? null : "Mantén E: llevarte " + L.name + " (" + fmt(L.value) + " · véndelo al comprador)",
+            hold: (dt) => {
+                if (L.taken) return;
+                L.prog += dt / 2.2;
+                handAction("grab");
+                showHold("Metiendo " + L.name.toLowerCase() + " a la bolsa…", L.prog);
+                if (L.prog >= 1) {
+                    L.taken = true;
+                    L.meshes.forEach((m) => { m.visible = false; });
+                    inv.loot = inv.loot || { joyas: 0, mercancia: 0 };
+                    inv.loot[L.kind] += L.value;
+                    if (shop.rob) shop.rob.loot += L.value; else { startRob(shop, true); shop.rob.loot += L.value; }
+                    toast("🎒 " + L.name + " en la bolsa (" + fmt(L.value) + "). Véndelo con un comprador ($$ en el mapa)", 3);
+                    netEmit("backLoot", { s: shops.indexOf(shop), i: shop.backLoot.indexOf(L) });
+                }
+            }
+        });
+    });
+
+    // ---- cada bodega se ve distinta: piso, paredes y cosas ----
+    {
+        const RWa = Math.abs(xo - xi), cx = (xo + xi) / 2, cz = (zb + zf) / 2, RD = zf - zb;
+        const floorM = type === "jewel" ? interiorMat("carpet") : (type === "24h" ? interiorMat("tiles") : pbrBoxMat("concreto", 2, type === "gas" ? 0xa8a49a : 0x9a9ea2, 0.9));
+        box(cx, 0.125, cz, RWa - 0.2, 0.02, RD - 0.2, floorM, false);
+        const paint = mat(ROOM_COL2[type] || 0xe9e4da, { roughness: 0.9 });
+        // pared de atrás y de lado pintadas del color del cuarto (con el hueco de la puerta)
+        const a0 = Math.min(xo, xi) + 0.12, a1 = Math.max(xo, xi) - 0.12, d0 = bx - 0.62, d1 = bx + 0.62;
+        if (d0 - a0 > 0.05) box((a0 + d0) / 2, hi / 2, zb + 0.13, d0 - a0, hi, 0.03, paint, false);
+        if (a1 - d1 > 0.05) box((d1 + a1) / 2, hi / 2, zb + 0.13, a1 - d1, hi, 0.03, paint, false);
+        box(bx, (2.45 + hi) / 2, zb + 0.13, 1.24, hi - 2.45, 0.03, paint, false);
+        box(xo - sg * 0.13, hi / 2, cz, 0.03, hi, RD - 0.3, paint, false);
+        // lámpara colgante de bodega
+        const tube = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xf4f8ff, emissiveIntensity: 1.2 });
+        dbox(cx, hi - 0.35, cz, 1.3, 0.06, 0.22, mat(0x8a8e94), false);
+        box(cx, hi - 0.4, cz, 1.2, 0.04, 0.12, tube, false);
+        if (type === "24h") {
+            // cubeta con trapeador, calentador de agua y un calendario
+            const bk = new THREE.Mesh(UNIT_CYL, mat(0xe0b020)); bk.scale.set(0.22, 0.35, 0.22); bk.position.set(xi + sg * 0.5, 0.3, zf - 1.7); g.add(bk);
+            dbox(xi + sg * 0.5, 1.0, zf - 1.7, 0.04, 1.6, 0.04, mat(0x8a6a4a), false);
+            const wh2 = new THREE.Mesh(UNIT_CYL, mat(0xe8e8e8, { metalness: 0.3 })); wh2.scale.set(0.3, 1.3, 0.3); wh2.position.set(xo - sg * 0.45, 0.8, zb + 1.7); g.add(wh2);
+            dbox(xi + sg * 0.12, 2.0, zb + 1.0, 0.02, 0.6, 0.45, mat(0xf2f2f2), false);
+            dbox(xi + sg * 0.13, 2.15, zb + 1.0, 0.02, 0.25, 0.4, mat(0xd84e4e), false);
+        } else if (type === "super") {
+            // rack con tarimas, patín para tarimas y franja de seguridad
+            for (const zz of [zb + 2.1, zb + 3.6]) {
+                for (const yy of [0.15, 1.6]) dbox(xo - sg * 0.55, yy, zz, 0.9, 0.08, 1.2, mat(0xe07a20), false);
+                dbox(xo - sg * 0.55, 0.95, zz - 0.6, 0.08, 1.9, 0.08, mat(0x2f5f9a), false);
+                dbox(xo - sg * 0.55, 0.95, zz + 0.6, 0.08, 1.9, 0.08, mat(0x2f5f9a), false);
+                for (const yy of [0.45, 1.9]) dbox(xo - sg * 0.55, yy, zz, 0.75, 0.5, 1.0, mat(0xc9a77a), false);
+            }
+            box(xo - sg * 0.55, 1.0, zb + 2.85, 0.9, 2.0, 2.6, mat(0x000000), true, 2.0).visible = false;
+            dbox(cx - sg * 0.4, 0.1, zf - 1.9, 0.6, 0.08, 1.2, mat(0xd9473a), false);
+            dbox(cx - sg * 0.4, 0.6, zf - 2.45, 0.08, 1.0, 0.08, mat(0x222222), false);
+            box(cx, 0.13, cz, RWa - 0.5, 0.005, 0.12, basic(0xf2c12e), false);
+        } else if (type === "jewel") {
+            // busto con collar, alfombra roja y caja fuerte grande
+            const bust = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.25, 0.5, 12), mat(0x1a1a1a, { roughness: 0.4 }));
+            bust.position.set(xo - sg * 0.4, 1.35, zb + 1.9); g.add(bust);
+            box(xo - sg * 0.4, 0.55, zb + 1.9, 0.5, 1.1, 0.5, interiorMat("woodDark"), true, 1.1);
+            const neck = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.015, 6, 20), mat(0xe0b040, { metalness: 0.9, roughness: 0.2 }));
+            neck.position.set(xo - sg * 0.4, 1.38, zb + 1.9); neck.rotation.x = Math.PI / 2 - 0.3; g.add(neck);
+            dbox(cx, 0.13, cz + 0.3, RWa * 0.6, 0.01, RD * 0.5, mat(0x7a1a22), false);
+        } else if (type === "gas") {
+            // estante con aceite, llantas y un refri chico
+            box(xo - sg * 0.3, 1.0, zb + 2.0, 0.45, 2.0, 1.4, mat(0x6a6c70, { metalness: 0.4 }), true, 2.0);
+            for (let yy = 0; yy < 3; yy++) for (let k = 0; k < 4; k++) box(xo - sg * 0.32, 0.45 + yy * 0.6, zb + 1.5 + k * 0.32, 0.2, 0.3, 0.2, mat([0xe0b020, 0x2f5f9a, 0xd84e4e][yy]), false);
+            box(xi + sg * 0.45, 0.45, zf - 1.7, 0.6, 0.9, 0.6, mat(0xf2f2f2), true, 0.9);
+        }
+    }
+
+    // ---- papelito con la clave de la caja fuerte ----
+    const onBoard = (Math.round(shop.x + shop.z) & 1) === 0;
+    const px = onBoard ? (xo + xi) / 2 - sg * 0.4 : xo - sg * 0.45, pz = onBoard ? zf - 0.2 : zf - 1.0;
+    if (onBoard) {
+        dbox(px, 1.6, zf - 0.13, 1.1, 0.75, 0.04, mat(0xb08a5a), false);   // corcho
+        for (let k = 0; k < 3; k++) box(px - 0.35 + k * 0.3, 1.62 + (k % 2) * 0.12, zf - 0.16, 0.2, 0.18, 0.01, mat(cpick([0xf2f2f2, 0xfff38a, 0x9fd3e6])), false);
+    }
+    const paper = new THREE.Mesh(UNIT_BOX, mat(0xfff38a));
+    paper.scale.set(0.13, 0.005, 0.1);
+    if (onBoard) { paper.scale.set(0.13, 0.11, 0.005); paper.position.set(px + 0.2, 1.45, zf - 0.165); }
+    else { paper.position.set(px, 0.81, pz); paper.rotation.y = 0.4; }
+    g.add(paper);
+    shop.codePaper = paper;
+    interactables.push({
+        pos: L2W(px, onBoard ? zf - 0.9 : pz), r: 1.2,
+        prompt: () => !paper.visible ? null : "E: Leer el papelito",
+        use: () => {
+            if (!paper.visible || !shop.safe) return;
+            shop.safe.known = true;
+            toast("📝 El papelito dice: «caja fuerte: " + shop.safe.code + "»", 5);
+            tone(800, 0.05, 0.04, "sine");
+        }
+    });
+
+    // ---- guardia en la bodega (súper y joyería) ----
+    if (type === "super" || type === "jewel") {
+        const a = L2W((xo + xi) / 2 + sg * 0.3, zf - 1.5), b = L2W((xo + xi) / 2 - sg * 0.6, zb + 1.3);
+        const gn = createNpc({ kind: "guard", x: a.x, z: a.z, yaw: Math.atan2(-(b.x - a.x), -(b.z - a.z)) + Math.PI, shop });
+        shop.guards.push(gn);
+        gn.patrol = { pts: [a, b], i: 0, wait: rnd(3, 6) };
+        gn.backGuard = true;
+    }
+    if (decor.length) { const mm = new THREE.Mesh(mergeParts(decor), vcMat); mm.castShadow = true; mm.receiveShadow = true; g.add(mm); }
+}
+
+
+// Abrir la puerta de atrás: con ganzúa la alarma da más tiempo, a patadas casi nada
+function unlockBackDoor(shop, kicked) {
+    const door = shop.backDoor;
+    if (!door || !door.locked) return;
+    door.locked = false;
+    door.set(true);
+    if (kicked) {
+        noiseBurst(0.35, 0.9, 400); tone(70, 0.25, 0.2, "sawtooth");
+        shake = Math.max(shake, 0.5);
+        burst(v3(door.outPos.x, 1.2, door.outPos.z), 0xb9b2a6, 8, 3, 0.04, 0.4, 1);
+    } else { tone(1600, 0.06, 0.05, "triangle"); doorSound(true); }
+    startRob(shop, true);
+    const R = shop.rob;
+    R.back = true;
+    R.alarmAt = elapsed + (kicked ? 9 : 26);
+    if (shop.alarmPanel && !shop.alarmPanel.off) toast(kicked ? "🚨 ¡La puerta tiene sensor! Tienes 9 s para apagar la alarma (panel en la pared)" : "🔓 Abriste sin hacer ruido. El sensor de la puerta da 26 s: apaga la alarma (panel en la pared)", 4);
+    // los que estaban adentro oyen la patada
+    if (kicked) for (const n of shop.guards) if (n.alive) { n.noticeT = 4; if (n.backGuard) n.alerted = true; }
+}
+function kickDoor() {
+    const pp = player.position;
+    for (const d of backDoors) {
+        if (!d.locked) continue;
+        if (Math.hypot(d.outPos.x - pp.x, d.outPos.z - pp.z) < 1.9) {
+            handAction("grab");
+            unlockBackDoor(d.shop, true);
+            netEmit("backKick", { s: shops.indexOf(d.shop) });
+            return true;
+        }
+    }
+    return false;
+}
+
+// Guardias que caminan de un punto a otro (en la bodega)
+function guardPatrol(n, dt) {
+    const P = n.patrol;
+    if (!P || n.alerted || (n.noticeT || 0) > 0) return false;
+    if (P.wait > 0) { P.wait -= dt; n.walking = false; return false; }
+    const T = P.pts[P.i];
+    moveNpcToward(n, T.x, T.z, dt, 1.3);
+    if (Math.hypot(T.x - n.group.position.x, T.z - n.group.position.z) < 0.4) {
+        P.i = 1 - P.i;
+        P.wait = rnd(4, 8);
+        const nx = P.pts[P.i];
+        n.homeYaw = yawTo(T.x - nx.x, T.z - nx.z);   // se queda viendo hacia afuera de su camino
+        n.act = Math.random() < 0.5 ? { type: "phone", t: 0, dur: P.wait } : null;
+    }
+    return n.walking;
 }
 
 // ---------- TECLADO DE LA CAJA FUERTE: tú escribes la clave ----------
@@ -11186,9 +12977,10 @@ function cashStackGeo() {
 }
 
 // empieza el robo: el cajero aprieta la alarma silenciosa
-function startRob(s) {
+function startRob(s, quiet) {
     if (!s.cfg || s.rob) return;
     s.rob = { t0: elapsed, alarmAt: elapsed + (ALARM_TIME[s.type] || 30), loot: 0, leftAt: 0, codeAim: 0, doorOpenT: 0 };
+    if (quiet) { s.rob.alarmAt = Infinity; s.rob.back = true; return; }
     if (s.alarmPanel && !s.alarmPanel.off) toast("🔔 El cajero apretó la alarma silenciosa: apágala en el cuarto de atrás antes de " + Math.round(ALARM_TIME[s.type] || 30) + " s", 4);
 }
 
@@ -11246,6 +13038,10 @@ function updateStealth(s, dt, inside) {
             s.alarmed = true;
             s.resetAt = elapsed + 300;
             const erased = s.cams && s.cams.erased;
+            if (R.back && erased && (!s.alarmPanel || s.alarmPanel.off) && !R.seen) {
+                toast("📰 Encontraron la bodega vacía… pero no hay video ni testigos: nadie sabe quién fue", 4);
+                return;
+            }
             triggerAlarm(erased ? 1 : Math.max(1, s.cfg.stars), 30, erased ? "📰 Descubrieron el robo, pero no saben quién fue" : "📰 Descubrieron el robo y vieron el video: te buscan");
             lastKnown.copy(s.door);
             lastSeenAt = elapsed - (erased ? 40 : 0);
@@ -11260,6 +13056,9 @@ function resetStealth(s) {
     if (s.alarmPanel) { s.alarmPanel.off = false; s.alarmPanel.prog = 0; s.alarmPanel.led.material = basic(0xff2020); }
     if (s.cams) { s.cams.erased = false; s.cams.prog = 0; s.cams.scr.material.map = s.cams.scrTex; s.cams.scr.material.needsUpdate = true; }
     if (s.front) s.front.set(true);
+    if (s.backDoor) { s.backDoor.locked = true; s.backDoor.pick = 0; s.backDoor.set(false); }
+    if (s.backLoot) s.backLoot.forEach((L) => L.reset());
+    for (const n of s.guards || []) if (n.patrol && n.alive) n.alerted = false;
 }
 // HUD del robo (arriba al centro)
 function updateRobHud(s) {
@@ -11334,9 +13133,12 @@ function updateShopsCore(dt) {
     for (const s of shops) {
         const b = s.bounds;
         const inside = !vehicle && pp.x > b.minX && pp.x < b.maxX && pp.z > b.minZ && pp.z < b.maxZ && pp.y > b.minY && pp.y < b.maxY;
-        if (inside && armedGun()) { s.threatT = 10; if (s.cfg && s.staff.some((n) => n.alive)) startRob(s); }
+        const inBack = inside && s.backRect && pp.x > s.backRect.minX && pp.x < s.backRect.maxX && pp.z > s.backRect.minZ && pp.z < s.backRect.maxZ;
+        const bhBank = BH && s.type === "bank";
+        if (inside && armedGun() && !inBack && !bhBank) { s.threatT = 10; if (s.cfg && s.staff.some((n) => n.alive)) startRob(s); }
+        if (bhBank) s.threatT = 0;
         if (inside && armedGun() && s.type === "bank") subdueHostages(s);
-        if (inside && s.rob) robHudShop = s;
+        if (inside && s.rob && !(BH && s.type === "bank")) robHudShop = s;
         updateStealth(s, dt, inside);
         if (s.threatT > 0) s.threatT -= dt;
 
@@ -11595,7 +13397,7 @@ const PROPERTIES = [
     { id: "bar", name: "Cantina El Tecolote", short: "Ba", price: 12000, income: 120, cap: 6000, b: [-120, 200, "N"], w: 20, d: 16, h: 12, style: 2, color: 0xb35f48, sign: 0x9a4f22,
       desc: "Negocio. Genera $120 por minuto (máx. $6,000 guardados)." },
     { id: "garage", name: "Garaje privado", short: "Ga", price: 15000, income: 0, cap: 0, b: [280, -40, "N"], w: 24, d: 20, h: 10, style: 3, color: 0x7897a4, sign: 0x304c60,
-      desc: "Guarda los autos que compres y pídelos desde el teléfono." },
+      desc: "Te traen tus autos gratis cuando los pides con el teléfono." },
     { id: "taller", name: "Taller Turbo", short: "T", price: 20000, income: 0, cap: 0, b: [-200, 280, "S"], w: 24, d: 20, h: 9, style: 5, color: 0x8a8f94, sign: 0xd84315,
       desc: "Mejora el motor y el blindaje de tus autos y cámbiales el color." },
     { id: "bodega", name: "Bodega de mercancía", short: "Bo", price: 30000, income: 250, cap: 12000, b: [200, 360, "N"], w: 28, d: 22, h: 12, style: 5, color: 0x9ea4a8, sign: 0x5a5a5a,
@@ -11675,6 +13477,11 @@ function crewApply(cr, a, who) {
         return { ok: true };
     }
     if (a.t === "rename") { cr.name = String(a.name || "Mi banda").slice(0, 24); return { ok: true }; }
+    if (a.t === "merge") {
+        for (const id of a.props || []) if (!cr.props[id]) cr.props[id] = { owner: who, till: 0 };
+        for (const h in a.preps || {}) { cr.preps[h] = cr.preps[h] || {}; for (const p in a.preps[h]) if (a.preps[h][p]) cr.preps[h][p] = true; }
+        return { ok: true };
+    }
     return { ok: false, msg: "Acción desconocida" };
 }
 
@@ -11731,6 +13538,10 @@ function loadProfile() {
             profile.name = s.profile.name || profile.name;
             Object.assign(profile.outfit, s.profile.outfit || {});
             profile.cars = s.profile.cars || [];
+            profile.myProps = s.profile.myProps || {};
+            profile.myPreps = s.profile.myPreps || {};
+            // partidas viejas: lo que compraste jugando solo también es tuyo
+            if (s.crew && s.crew.props) for (const id in s.crew.props) profile.myProps[id] = true;
         }
         return s;
     } catch (e) { return null; }
@@ -11746,6 +13557,7 @@ function loadGame() {
         inv.grenades = s.inv.grenades || 0;
         inv.medkits = s.inv.medkits || 0;
         inv.bombs = s.inv.bombs || 0;
+        if (s.inv.melee) Object.assign(inv.melee, s.inv.melee);
     }
     if (s.crew) {
         crew = Object.assign(newCrew(), s.crew);
@@ -11768,9 +13580,15 @@ function createProperties() {
     const ringGeo = new THREE.TorusGeometry(1.1, 0.08, 8, 28);
     for (const def of PROPERTIES) {
         const s = blockSlot(def.b[0], def.b[1], def.b[2], 0, def.d);
-        createSolidBuilding({ x: s.x, z: s.z, w: def.w, d: def.d, h: def.h, rot: s.rot, style: def.style,
-            color: def.color, signColor: def.sign, name: def.name.toUpperCase().slice(0, 22), mapColor: "#d8c27a", sign: true });
-        const door = doorPoint(s.x, s.z, s.rot, def.d, 2.2);
+        const ob = { x: s.x, z: s.z, w: def.w, d: def.d, h: def.h, rot: s.rot, style: def.style,
+            color: def.color, signColor: def.sign, name: def.name.toUpperCase().slice(0, 22), mapColor: "#d8c27a", sign: true };
+        createSolidBuilding(ob);
+        let door = doorPoint(s.x, s.z, s.rot, def.d, 2.2);
+        if (ob.modelType === "bodega") {
+            // la bodega tiene un andén de carga enfrente: la entrada es la puerta de al lado
+            const th = s.rot * Math.PI / 2, lx = 7.6 * ob.msx, lz = def.d / 2 + 1.7;
+            door = v3(s.x + lx * Math.cos(th) + lz * Math.sin(th), 0, s.z - lx * Math.sin(th) + lz * Math.cos(th));
+        }
         def.door = door;
         const ring = new THREE.Mesh(ringGeo, new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.85 }));
         ring.rotation.x = Math.PI / 2;
@@ -11817,7 +13635,8 @@ function buyProperty(def) {
     crewAction({ t: "buy", id: def.id }, (res) => {
         if (!res.ok) { cash += def.price; toast(res.msg || "No se pudo comprar", 3); return; }
         cashSound();
-        toast("🏢 ¡" + def.name + " ahora es de tu banda!", 4);
+        rememberProp(def.id);
+        toast("🏢 ¡" + def.name + " ahora es de tu banda! (se queda guardado aunque cierres el juego)", 4);
         if (phoneOpen) renderPhone();
     });
 }
@@ -11845,7 +13664,6 @@ function applyCarUpgrades(c, entry) {
 function callVehicle(i) {
     const entry = profile.cars[i];
     if (!entry) return;
-    if (!owns("garage")) { toast("Necesitas el Garaje privado", 3); return; }
     if (personalCar && personalCar !== vehicle && cars.includes(personalCar)) removeCar(personalCar);
     const pp = player.position;
     let best = null, bd = 1e9;
@@ -11872,6 +13690,216 @@ function callVehicle(i) {
         }
     }
     toast("No encontré lugar para traer tu auto. Acércate a una calle.", 3);
+}
+
+
+// =====================================================================
+// AGENCIAS DE AUTOS: entras, ves los autos y compras el que quieras.
+// Tus autos se guardan para siempre (aunque cierres el juego). Desde el
+// teléfono los pides, y si se dañan los reparas ahí mismo.
+// =====================================================================
+const AGENCIES = [
+    { name: "AUTOS DEL MAR", b: [-280, 120, "S"], alt: [[-200, 40, "S"], [-120, 40, "N"], [-280, -120, "N"], [-200, 120, "N"], [120, 200, "S"]], tier: ["compacto", "sedan", "pickup", "van", "muscle"], color: 0x1f8a8a },
+    { name: "PREMIUM MOTORS", b: [200, -200, "N"], alt: [[120, -280, "N"], [280, -120, "S"]], tier: ["descapotable", "sport", "suv", "super", "muscle"], color: 0x15171a }
+];
+let dealerSel = null;
+function createAgencies() {
+    for (const A of AGENCIES) {
+        const W = 30, D = 22;
+        // el primer lugar libre (sin otra tienda o edificio encima)
+        let s = null;
+        for (const b of [A.b, ...(A.alt || [])]) {
+            const t = blockSlot(b[0], b[1], b[2], 0, D, 2.0), odd2 = t.rot % 2 === 1;
+            const hx = (odd2 ? D : W) / 2 + 1, hz = (odd2 ? W : D) / 2 + 1;
+            if (!overlapsFootprint(t.x - hx, t.x + hx, t.z - hz, t.z + hz)) { s = t; break; }
+        }
+        if (!s) continue;
+        const th = s.rot * Math.PI / 2, cs = Math.cos(th), sn = Math.sin(th);
+        const L2W = (lx, lz) => v3(s.x + lx * cs + lz * sn, 0, s.z - lx * sn + lz * cs);
+        const odd = s.rot % 2 === 1;
+        const g = new THREE.Group();
+        g.position.set(s.x, 0, s.z);
+        g.rotation.y = th;
+        scene.add(g);
+        cullables.push(g);
+        const box = (lx, ly, lz, sx, sy, sz, m, solid) => {
+            const me = new THREE.Mesh(UNIT_BOX, m);
+            me.scale.set(sx, sy, sz); me.position.set(lx, ly, lz);
+            me.castShadow = sy > 0.5; me.receiveShadow = true;
+            g.add(me);
+            if (solid) {
+                const p = L2W(lx, lz), hx = (odd ? sz : sx) / 2, hz = (odd ? sx : sz) / 2;
+                addCollider(p.x - hx, p.x + hx, p.z - hz, p.z + hz, ly + sy / 2, { shootY: ly + sy / 2 });
+            }
+            return me;
+        };
+        const H = 6.5;
+        const glass = new THREE.MeshStandardMaterial({ color: 0xbfe3ee, transparent: true, opacity: 0.22, roughness: 0.05, metalness: 0.4, depthWrite: false });
+        const frame = mat(0xd9dde2, { metalness: 0.7, roughness: 0.3 });
+        const dark = mat(A.color, { roughness: 0.5 });
+        // piso pulido, techo y paredes de vidrio (el frente tiene la entrada abierta)
+        box(0, 0.06, 0, W, 0.12, D, interiorMat("marble"), false);
+        box(0, H, 0, W + 0.6, 0.5, D + 0.6, mat(0xf2f2f0), false);
+        box(0, H + 0.45, D / 2 + 0.1, W + 0.6, 0.9, 0.3, dark, false);
+        box(0, H / 2, -D / 2, W, H, 0.3, mat(0xe8e6e0), true);                           // pared de atrás
+        for (const sx of [-1, 1]) {
+            box(sx * W / 2, H / 2, 0, 0.12, H, D, glass, false);
+            const p0 = L2W(sx * W / 2, -D / 2), p1 = L2W(sx * W / 2, D / 2);
+            addCollider(Math.min(p0.x, p1.x) - 0.15, Math.max(p0.x, p1.x) + 0.15, Math.min(p0.z, p1.z) - 0.15, Math.max(p0.z, p1.z) + 0.15, H);
+            box(sx * (W / 2 - 4.5), H / 2, D / 2, 9, H, 0.12, glass, false);
+            const q0 = L2W(sx * W / 2, D / 2), q1 = L2W(sx * (W / 2 - 9), D / 2);
+            addCollider(Math.min(q0.x, q1.x) - 0.15, Math.max(q0.x, q1.x) + 0.15, Math.min(q0.z, q1.z) - 0.15, Math.max(q0.z, q1.z) + 0.15, H);
+            for (const fz of [-D / 2, D / 2]) box(sx * W / 2, H / 2, fz, 0.35, H, 0.35, frame, false);
+            box(sx * (W / 2 - 9), H / 2, D / 2, 0.3, H, 0.3, frame, false);
+        }
+        for (let i = -2; i <= 2; i++) box(i * 6, H - 0.3, 0, 2.4, 0.06, 0.6, new THREE.MeshBasicMaterial({ color: 0xfafcff }), false);
+        // letrero grande
+        const lt = makeLetters(A.name, { height: 1.4, maxWidth: W - 4, color: 0xffffff, font: "black", glow: true, depth: 0.1 });
+        lt.position.set(0, H + 0.45, D / 2 + 0.3);
+        g.add(lt);
+        // mostrador del vendedor y su vendedor
+        box(-W / 2 + 4, 0.55, -D / 2 + 3, 3.2, 1.1, 1.2, interiorMat("woodDark"), true);
+        const sp = L2W(-W / 2 + 4, -D / 2 + 1.8);
+        const seller = createNpc({ kind: "shop", x: sp.x, z: sp.z, yaw: th + Math.PI, shirt: A.color });
+        seller.homeYaw = th + Math.PI;
+        // autos en exhibición sobre plataformas
+        const spots = [[-8, -3], [0, -4.5], [8, -3], [-6, 5.5], [6, 5.5]];
+        A.cars = [];
+        A.tier.forEach((id, i) => {
+            const def = VEHICLES.find((v) => v.id === id);
+            if (!def || !spots[i]) return;
+            const [lx, lz] = spots[i];
+            const pl = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 0.18, 32), mat(0xdedede, { metalness: 0.6, roughness: 0.2 }));
+            pl.position.set(lx, 0.2, lz); g.add(pl);
+            const car = buildCar(def.color, def.kind, 0, def.model);
+            car.position.set(lx, 0.29, lz);
+            car.rotation.y = 0.6 + i;
+            g.add(car);
+            A.cars.push({ def, car, plat: pl });
+            const wp = L2W(lx, lz);
+            const p0 = L2W(lx - 2.6, lz - 2.6), p1 = L2W(lx + 2.6, lz + 2.6);
+            addCollider(Math.min(p0.x, p1.x), Math.max(p0.x, p1.x), Math.min(p0.z, p1.z), Math.max(p0.z, p1.z), 1.5);
+            interactables.push({
+                pos: L2W(lx, lz + 3.6), r: 2.6,
+                prompt: () => "E: Ver " + def.name + " · " + fmt(carPrice(def)) + (profile.cars.some((c) => c.id === def.id) ? " (ya tienes uno)" : ""),
+                use: () => { dealerSel = { A, def, color: def.color, exit: L2W(0, D / 2 + 6), heading: th }; openPanel(renderDealer); }
+            });
+            void wp;
+        });
+        A.g = g;
+        footprints.push({ minX: Math.min(L2W(-W / 2, -D / 2).x, L2W(W / 2, D / 2).x), maxX: Math.max(L2W(-W / 2, -D / 2).x, L2W(W / 2, D / 2).x),
+            minZ: Math.min(L2W(-W / 2, -D / 2).z, L2W(W / 2, D / 2).z), maxZ: Math.max(L2W(-W / 2, -D / 2).z, L2W(W / 2, D / 2).z), color: "#9fd3e6" });
+        interiors.push({ minX: s.x - (odd ? D : W) / 2, maxX: s.x + (odd ? D : W) / 2, minZ: s.z - (odd ? W : D) / 2, maxZ: s.z + (odd ? W : D) / 2, doorOut: L2W(0, D / 2 + 3.5), doorIn: L2W(0, D / 2 - 2.5) });
+        const c = L2W(0, 0);
+        mapIcons.push({ x: c.x, z: c.z, type: "agency", label: A.name });
+    }
+}
+// los autos de exhibición giran despacito
+function updateAgencies(dt) {
+    for (const A of AGENCIES) {
+        if (!A.cars) continue;
+        const c = A.g.position;
+        if (Math.abs(c.x - camera.position.x) > 90 || Math.abs(c.z - camera.position.z) > 90) continue;
+        for (const it of A.cars) { it.car.rotation.y += dt * 0.25; it.plat.rotation.y += dt * 0.25; }
+    }
+}
+
+function renderDealer() {
+    const S = dealerSel;
+    const p = hud.panel;
+    p.innerHTML = "";
+    if (!S) { closePanel(); return; }
+    const d = S.def, ci = carInfo(d.model), cl = CAR_CLASS[ci.cls] || CAR_CLASS.normal;
+    panelTitle(p, "🚗 " + S.A.name, "#8ecbff");
+    el("div", "font-size:22px;font-weight:bold;margin-top:4px;", p, d.name);
+    el("div", "opacity:.85;margin:4px 0 10px;", p, cl.icon + " " + cl.name + " · " + carSeatList(d.model).length + " lugares · " + Math.round(vehSpeed(d) * 3.6) + " km/h" + (d.armor ? " · blindada" : ""));
+    el("div", "margin-bottom:6px;", p, "Escoge el color:");
+    const pr = el("div", "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;", p);
+    for (const col of [d.color, ...PAINTS.filter((c) => c !== d.color)]) {
+        const sw = el("button", "width:30px;height:30px;border-radius:50%;cursor:pointer;border:3px solid " + (S.color === col ? "#fff" : "transparent") + ";background:#" + col.toString(16).padStart(6, "0") + ";", pr);
+        sw.addEventListener("click", () => { S.color = col; renderDealer(); });
+    }
+    const price = carPrice(d);
+    el("div", "font-size:18px;margin-bottom:8px;", p, "Precio: " + fmt(price) + (owns("dealer") ? " (con 15% de descuento por tu concesionaria)" : "") + " · Efectivo: " + fmt(cash) + " · Banco: " + fmt(bank));
+    el("div", "font-size:13px;opacity:.75;margin-bottom:10px;", p, "Se paga con tu efectivo y, si no alcanza, con lo que tienes en el banco. El auto es tuyo para siempre: lo pides desde el teléfono (P → Autos) y ahí mismo lo reparas.");
+    const r = el("div", "display:flex;gap:10px;", p);
+    panelButton(r, "Comprar y manejar", cash + bank >= price, () => {
+        if (cash + bank < price) return;
+        let left = price;
+        const fromCash = Math.min(cash, left); cash -= fromCash; left -= fromCash;
+        bank -= left;
+        const entry = { id: d.id, kind: d.kind, color: S.color, engine: 0, armor: 0, hp: 1 };
+        profile.cars.push(entry);
+        cashSound();
+        saveGame();
+        closePanel();
+        // el auto nuevo te espera en la puerta
+        if (personalCar && personalCar !== vehicle && cars.includes(personalCar)) removeCar(personalCar);
+        const c = makeCar(S.exit.x, S.exit.z, S.heading + Math.PI / 2, entry.color, entry.kind, d.model);
+        c.personal = entry;
+        applyCarUpgrades(c, entry);
+        personalCar = c;
+        toast("🎉 ¡Compraste el " + d.name + "! Te espera afuera. Desde el teléfono lo puedes pedir y reparar.", 5);
+    }, "#7dffa0");
+    panelButton(r, "Cerrar", true, () => closePanel());
+}
+
+// ---------- reparar tu auto desde el teléfono ----------
+function repairCost(c) { if (!c) return 0; const mx = carMaxHp(c); return Math.max(150, Math.round((1 - (c.hp === undefined ? mx : c.hp) / mx) * 2500 / 10) * 10); }
+function repairPersonal() {
+    const c = personalCar;
+    if (!c || !cars.includes(c) || c.wreck) { toast("Tu auto no está en la calle. Pídelo primero (si se quemó, el seguro te manda otro)", 3); return; }
+    const cost = repairCost(c);
+    if (cash + bank < cost) { toast("Necesitas " + fmt(cost), 2.5); return; }
+    let left = cost; const fc = Math.min(cash, left); cash -= fc; left -= fc; bank -= left;
+    c.hp = carMaxHp(c);
+    c.burnT = 0;
+    damagedCars.delete(c);
+    if (c.personal) c.personal.hp = 1;
+    tone(700, 0.08, 0.05, "square"); tone(1100, 0.12, 0.05, "square", 0.1);
+    toast("🔧 Auto reparado por " + fmt(cost) + " (llegó la grúa del taller)", 3);
+    saveGame();
+}
+
+// ---------- transferirle dinero a alguien de tu banda ----------
+function transferTo(r, amount) {
+    if (bank + cash < amount) { toast("No tienes suficiente", 2); return; }
+    let left = amount; const fb = Math.min(bank, left); bank -= fb; left -= fb; cash -= left;
+    netTo(r.id, "money", { amount, name: profile.name });
+    tone(1200, 0.06, 0.05, "sine"); tone(1600, 0.08, 0.05, "sine", 0.07);
+    toast("💸 Le transferiste " + fmt(amount) + " a " + r.name, 3);
+    saveGame();
+}
+function onMoney(e) {
+    const a = Math.max(0, Math.min(1000000, Math.round(Number(e.amount) || 0)));
+    if (!a) return;
+    bank += a;
+    cashSound();
+    toast("💸 " + (e.name || e.fromName || "Tu banda") + " te transfirió " + fmt(a) + " (está en tu banco)", 4);
+    phoneMsg(e.name || e.fromName || "Banda", "Te mandé " + fmt(a) + ".");
+    saveGame();
+}
+
+// ---------- que tus compras no se pierdan ----------
+// Lo que tú compras (y los preparativos de golpes que hiciste) se guardan en tu perfil;
+// al entrar a una sala se agregan a la banda.
+function rememberProp(id) {
+    profile.myProps = profile.myProps || {};
+    profile.myProps[id] = true;
+    saveGame();
+}
+function rememberPrep(h, pid, clear) {
+    profile.myPreps = profile.myPreps || {};
+    if (clear) profile.myPreps[h] = {};
+    else { profile.myPreps[h] = profile.myPreps[h] || {}; profile.myPreps[h][pid] = true; }
+    saveGame();
+}
+function mergeMyProps() {
+    if (!netOn || !socket) return;
+    const props = Object.keys(profile.myProps || {});
+    const preps = profile.myPreps || {};
+    if (!props.length && !Object.keys(preps).length) return;
+    socket.emit("crew", { t: "merge", props, preps }, () => {});
 }
 
 // ---------- PANELES ----------
@@ -12113,23 +14141,25 @@ function phoneProps(p) {
 }
 
 function phoneCars(p) {
-    if (!owns("garage")) el("div", "color:#ffb74d;margin:6px 0;", p, "Necesitas el Garaje privado para comprar y pedir autos.");
-    el("div", "font-weight:bold;margin-top:6px;", p, "Tus autos");
-    if (!profile.cars.length) el("div", "opacity:.7;font-size:13px;", p, "Aún no tienes autos.");
+    el("div", "font-weight:bold;margin-top:6px;", p, "Tus autos (se guardan para siempre)");
+    if (!profile.cars.length) el("div", "opacity:.7;font-size:13px;", p, "Aún no tienes autos. Cómpralos en una agencia (A en el mapa).");
+    const fee = owns("garage") ? 0 : 250;
     profile.cars.forEach((c, i) => {
         const def = VEHICLES.find((v) => v.id === c.id) || {};
         const r = row(p);
-        el("div", "flex:1;", r, def.name + " · Motor " + c.engine + "/3 · Blindaje " + c.armor + "/3");
+        const here = personalCar && personalCar.personal === c && cars.includes(personalCar) && !personalCar.wreck;
+        const hpk = here ? Math.round((personalCar.hp === undefined ? 1 : personalCar.hp / carMaxHp(personalCar)) * 100) : 100;
+        el("div", "flex:1;", r, def.name + " · Motor " + c.engine + "/3 · Blindaje " + c.armor + "/3" + (here ? " · 🚗 en la calle (" + hpk + "%)" : ""));
         el("span", "display:inline-block;width:18px;height:18px;border-radius:4px;background:#" + c.color.toString(16).padStart(6, "0") + ";", r);
-        panelButton(r, "Pedir", owns("garage"), () => callVehicle(i), "#8ecbff");
+        panelButton(r, fee ? "Pedir (" + fmt(fee) + ")" : "Pedir", cash >= fee, () => { cash -= fee; callVehicle(i); }, "#8ecbff");
+        if (here && hpk < 100) panelButton(r, "Reparar " + fmt(repairCost(personalCar)), cash + bank >= repairCost(personalCar), () => { repairPersonal(); renderPhone(); }, "#ffb74d");
     });
-    el("div", "font-weight:bold;margin-top:12px;", p, "Comprar" + (owns("dealer") ? " (15% de descuento por tu concesionaria)" : ""));
-    for (const d of VEHICLES) {
+    if (!owns("garage")) el("div", "opacity:.75;font-size:13px;margin-top:6px;", p, "Con el Garaje privado te traen tus autos gratis.");
+    el("div", "font-weight:bold;margin-top:12px;", p, "Agencias de autos");
+    for (const A of AGENCIES) {
         const r = row(p);
-        const ci = carInfo(d.model), cl = CAR_CLASS[ci.cls] || CAR_CLASS.normal, ns = carSeatList(d.model).length;
-        el("div", "flex:1;", r, cl.icon + " " + d.name + " · " + cl.name + " · " + ns + " jugadores · " + Math.round(vehSpeed(d) * 3.6) + " km/h" + (d.armor ? " · blindada" : ""));
-        el("div", "font-weight:bold;", r, fmt(carPrice(d)));
-        panelButton(r, "Comprar", owns("garage") && cash >= carPrice(d), () => { buyVehicle(d); renderPhone(); });
+        el("div", "flex:1;", r, A.name + " · " + A.tier.map((id) => (VEHICLES.find((v) => v.id === id) || {}).name).join(", "));
+        panelButton(r, "Marcar en el mapa", true, () => { const ic = mapIcons.find((m) => m.type === "agency" && m.label === A.name); if (ic) setWaypoint(ic, A.name); closePanel(); }, "#8ecbff");
     }
 }
 
@@ -12199,7 +14229,9 @@ function phoneCrew(p) {
             const rr = row(p);
             el("div", "flex:1;", rr, r2.name);
             el("div", "", rr, r2.s ? fmt(r2.s.money || 0) : "");
+            for (const amt of [500, 2000, 10000]) panelButton(rr, "💸 " + fmt(amt), cash + bank >= amt, () => { transferTo(r2, amt); renderPhone(); }, "#7dffa0");
         }
+        el("div", "opacity:.75;font-size:13px;margin-top:6px;", p, "💸 Transferir: el dinero sale de tu banco (o de tu efectivo) y le llega al banco de tu amigo.");
     } else {
         el("div", "margin:6px 0;", p, "Estás jugando solo. En los golpes te acompaña un equipo contratado que se queda con el 15% del botín.");
         el("div", "opacity:.8;font-size:14px;", p, "Para jugar con amigos: vuelve al menú, pulsa «Crear sala» y compárteles el código. Tus propiedades de la sala son de toda la banda.");
@@ -12385,7 +14417,7 @@ function openCustomizeMenu() {
 const HEISTS = {
     bank: {
         name: "El Gran Golpe al Banco Central", cost: 25000, payout: "$90,000 – $160,000",
-        desc: "Tu contacto distrae a la policía 5 minutos. Controla a los rehenes para que nadie llame, roba la tarjeta del gerente, abre la reja y perfora la bóveda con el taladro. (La carga explosiva también sirve, pero avisa a la policía.)",
+        desc: "En equipo de 3 o más: la camioneta los deja en el banco (y al francotirador en el edificio de enfrente). Entren juntos, roben la tarjeta del gerente, abran la reja, perforen la bóveda y escapen en camioneta, helicóptero o disfrazados.",
         preps: [
             { id: "recon", name: "Reconocimiento", desc: "Toma fotos del banco. En el golpe verás a los guardias en el radar." },
             { id: "car", name: "Vehículo de escape", desc: "Roba un auto vigilado. Estará esperándote afuera del banco." },
@@ -12417,6 +14449,13 @@ function prepsDone(id) {
 
 function addLoot(amount, label) {
     amount = Math.round(amount);
+    if (BH && heist && heist.id === "bank") {
+        amount *= 3;
+        bhLoot(amount);
+        toast("+" + fmt(amount) + " " + label + " · Botín del equipo: " + fmt(BH.pot), 2.5);
+        cashSound();
+        return;
+    }
     if (heist && heist.active) {
         heist.take += amount;
         toast("+" + fmt(amount) + " " + label + " · Botín del golpe: " + fmt(heist.take), 2.5);
@@ -12549,7 +14588,7 @@ function stashSpot() {
 // ---------- PREPARACIONES ----------
 function prepMission(hid, pid) {
     const H = HEISTS[hid];
-    const done = { onDone: () => crewAction({ t: "prep", h: hid, p: pid }, () => { toast("✅ Preparación lista: " + H.preps.find((p) => p.id === pid).name, 4); cashSound(); }) };
+    const done = { onDone: () => crewAction({ t: "prep", h: hid, p: pid }, () => { rememberPrep(hid, pid); toast("✅ Preparación lista: " + H.preps.find((p) => p.id === pid).name, 4); cashSound(); }) };
     if (pid === "recon") {
         let pts;
         if (hid === "bank") pts = [[v3(-40, 0, -13), 0, "la entrada del banco"], [v3(-50, 0, -31), 0, "la cámara del vestíbulo"],
@@ -12689,6 +14728,7 @@ function finishHeist() {
     const mine = total - cutAmount;
     cash += mine;
     crewAction({ t: "heistDone", h: h.id, amount: total });
+    rememberPrep(h.id, null, true);
     saveGame();
     cashSound();
     openPanel(() => {
@@ -13026,6 +15066,7 @@ function planningBody(p) {
     }
     for (const hid in HEISTS) {
         const H = HEISTS[hid];
+        if (hid === "bank") { bankPlanningBox(p); continue; }
         const box = el("div", "margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,255,255,.06);", p);
         el("div", "font-size:18px;font-weight:bold;color:#e5c44d;", box, H.name);
         el("div", "font-size:13px;opacity:.8;margin:3px 0 6px;", box, H.desc + " · Ganancia: " + H.payout);
@@ -13040,6 +15081,818 @@ function planningBody(p) {
         el("div", "flex:1;font-weight:bold;", r, ready ? "Todo listo" : "Termina las preparaciones");
         panelButton(r, "Iniciar golpe (" + fmt(H.cost) + ")", ready && !mission && cash >= H.cost, () => startHeistFinale(hid));
     }
+}
+
+
+// =====================================================================
+// CINEMÁTICAS: franjas negras, subtítulos, cámara que se mueve sola y
+// personajes de mentira (actores) que caminan, corren y se suben a autos.
+// Espacio o Enter: saltar la cinemática.
+// =====================================================================
+let cine = null;
+function playCinematic(shots, onEnd, opts) {
+    if (cine) endCinematic(true);
+    if (!hud.cine) {
+        const c = el("div", "position:fixed;inset:0;pointer-events:none;z-index:60;display:none;", document.body);
+        const bar = "position:absolute;left:0;right:0;height:11vh;background:#000;transition:transform .5s ease;";
+        hud.cineTop = el("div", bar + "top:0;transform:translateY(-100%);", c);
+        hud.cineBot = el("div", bar + "bottom:0;transform:translateY(100%);", c);
+        hud.cineSub = el("div", "position:absolute;left:10%;right:10%;bottom:13vh;text-align:center;font:700 24px 'DM Sans',Arial,sans-serif;color:#fff;text-shadow:0 2px 6px #000,0 0 2px #000;opacity:0;transition:opacity .3s;", c);
+        hud.cineTitle = el("div", "position:absolute;left:5vw;top:13vh;font:900 34px Anton,Impact,sans-serif;color:#ffd23f;letter-spacing:.02em;text-shadow:0 3px 10px #000;opacity:0;transition:opacity .5s;", c);
+        hud.cineSkip = el("div", "position:absolute;right:3vw;bottom:3.5vh;font:600 13px Arial;color:rgba(255,255,255,.65);", c, "Espacio: saltar");
+        hud.cineFade = el("div", "position:absolute;inset:0;background:#000;opacity:0;", c);
+        hud.cine = c;
+    }
+    cine = { shots, i: -1, t: 0, onEnd, actors: [], props: [], opts: opts || {}, fov0: camera.fov };
+    hud.cine.style.display = "block";
+    requestAnimationFrame(() => { hud.cineTop.style.transform = "translateY(0)"; hud.cineBot.style.transform = "translateY(0)"; });
+    hud.cineTitle.textContent = cine.opts.title || "";
+    hud.cineTitle.style.opacity = cine.opts.title ? 1 : 0;
+    if (hud.root) hud.root.style.opacity = 0;
+    uiOpen = true;
+    mouseDown = false; zooming = false;
+    for (const k in keys) keys[k] = false;
+    nextShot();
+}
+function nextShot() {
+    const C = cine;
+    C.i++;
+    C.t = 0;
+    if (C.i >= C.shots.length) { endCinematic(false); return; }
+    const S = C.shots[C.i];
+    if (S.start) S.start(C);
+    hud.cineSub.textContent = S.text || "";
+    hud.cineSub.style.opacity = S.text ? 1 : 0;
+    hud.cineFade.style.transition = "none";
+    hud.cineFade.style.opacity = S.fadeIn ? 1 : 0;
+    if (C.i > 0 && C.opts.title) hud.cineTitle.style.opacity = 0;
+}
+function endCinematic(skipped) {
+    const C = cine;
+    if (!C) return;
+    cine = null;
+    for (const a of C.actors) if (a.h) scene.remove(a.h.root);
+    for (const p of C.props) scene.remove(p);
+    hud.cineTop.style.transform = "translateY(-100%)";
+    hud.cineBot.style.transform = "translateY(100%)";
+    hud.cineSub.style.opacity = 0;
+    hud.cineTitle.style.opacity = 0;
+    hud.cineFade.style.opacity = 0;
+    setTimeout(() => { if (!cine) hud.cine.style.display = "none"; }, 500);
+    if (hud.root) hud.root.style.opacity = 1;
+    camera.fov = C.fov0; camera.updateProjectionMatrix();
+    uiOpen = false;
+    if (C.onEnd) C.onEnd(skipped);
+}
+function updateCinematic(dt) {
+    const C = cine;
+    if (!C) return false;
+    const S = C.shots[C.i];
+    C.t += dt;
+    const u = Math.min(1, C.t / S.dur);
+    if (S.update) S.update(u, dt, C);
+    for (const a of C.actors) updateActor(a, dt);
+    const cam = S.cam(u, C);
+    camera.position.set(cam[0], cam[1], cam[2]);
+    camera.lookAt(cam[3], cam[4], cam[5]);
+    if (S.shake) { camera.position.x += (Math.random() - 0.5) * S.shake; camera.position.y += (Math.random() - 0.5) * S.shake; }
+    const fov = S.fov || 62;
+    if (Math.abs(camera.fov - fov) > 0.1) { camera.fov = fov; camera.updateProjectionMatrix(); }
+    // fundido a negro (entrada y salida de la toma), cuadro por cuadro
+    let fo = 0;
+    if (S.fadeIn) fo = Math.max(fo, 1 - C.t / 0.5);
+    if (S.fadeOut) fo = Math.max(fo, (C.t - (S.dur - 0.5)) / 0.5);
+    hud.cineFade.style.opacity = Math.max(0, Math.min(1, fo)).toFixed(3);
+    if (C.t >= S.dur) nextShot();
+    return true;
+}
+const smooth = (u) => u * u * (3 - 2 * u);
+const lerpV = (a, b, u) => [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u];
+// cámara de una toma: de A a B, mirando de LA a LB
+function camMove(A, B, LA, LB) { return (u) => { const k = smooth(u); return [...lerpV(A, B, k), ...lerpV(LA, LB || LA, k)]; }; }
+
+// ---- actores ----
+function makeActor(outfit, x, z, yaw, opts) {
+    const o = Object.assign(randomOutfit(), outfit || {});
+    if (opts && opts.mask) { o.hat = { type: "beanie", color: 0x111111 }; o.glasses = true; }
+    const h = buildHuman(o);
+    h.root.position.set(x, (opts && opts.y) || 0, z);
+    h.root.rotation.y = yaw || 0;
+    scene.add(h.root);
+    let gun = null;
+    if (opts && opts.gun) {
+        gun = new THREE.Mesh(npcGeos().rifle, vcMat);
+        gun.position.set(0, -0.06, 0);
+        h.bones.haR.add(gun);
+    }
+    let bag = null;
+    if (opts && opts.bag) {
+        bag = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.35, 0.3), mat(0x1a1a1c, { roughness: 0.8 }));
+        bag.position.set(0.05, -0.32, 0.05);
+        h.bones.haL.add(bag);
+    }
+    const a = { h, path: [], speed: 2, run: false, phase: Math.random() * 6, aim: opts && opts.aim ? 1 : 0, up: 0, crouch: 0, gun, bag, hide: false };
+    if (cine) cine.actors.push(a);
+    return a;
+}
+// mándalo caminar (o correr) por una lista de puntos; al final puede desaparecer (se subió al auto)
+function actorGo(a, pts, speed, run, hideAtEnd) { a.path = pts.map((p) => v3(p[0], 0, p[1])); a.speed = speed; a.run = !!run; a.hideAtEnd = !!hideAtEnd; }
+function updateActor(a, dt) {
+    const r = a.h.root;
+    let moving = false;
+    if (a.path.length) {
+        const T = a.path[0];
+        const dx = T.x - r.position.x, dz = T.z - r.position.z, d = Math.hypot(dx, dz);
+        if (d < 0.15) { a.path.shift(); if (!a.path.length && a.hideAtEnd) r.visible = false; }
+        else {
+            const st = Math.min(d, a.speed * dt);
+            r.position.x += dx / d * st; r.position.z += dz / d * st;
+            turnTo(r, yawTo(dx, dz), Math.min(1, dt * 10));
+            moving = true;
+        }
+    }
+    a.phase += dt * (moving ? (a.run ? 11 : 6.5) : 0);
+    a.moveK = (a.moveK || 0) + ((moving ? 1 : 0) - (a.moveK || 0)) * Math.min(1, dt * 8);
+    poseHuman(a.h, { phase: a.phase, move: a.moveK, run: a.run, aim: a.aim, up: a.up, crouch: a.crouch, twoHand: true, t: elapsed });
+}
+// un auto de utilería (no choca con nada) para las cinemáticas
+function cineCar(color, kind, model, x, z, heading) {
+    const m = buildCar(color, kind, 0, model);
+    m.position.set(x, 0, z);
+    m.rotation.y = heading;
+    scene.add(m);
+    if (cine) cine.props.push(m);
+    return m;
+}
+
+// =====================================================================
+// GOLPE AL BANCO EN EQUIPO
+//  · Mínimo 3 (jugadores de la sala + cómplices contratados). Entre más, más fácil:
+//    la distracción dura más y el taladro va más rápido.
+//  · Papeles: asaltantes (entran al banco), conductor (espera en la camioneta)
+//    y francotirador (cuida desde la azotea del edificio de enfrente, si son 4 o más).
+//  · Reunión en el círculo de la guarida → cinemática de la camioneta (deja al
+//    francotirador en su edificio y a los demás en el banco) → reunión en la
+//    entrada → cinemática de la entrada (la gente se asusta) → bóveda →
+//    cinemática cuando llega la policía → escape (camioneta, helicóptero o
+//    cambio de ropa, cada uno con su cinemática) → guarida: abren la bolsa.
+// =====================================================================
+const BH_ROLE_NAMES = { gunman: "Asaltante", driver: "Conductor", sniper: "Francotirador" };
+const BH_ALLY_COST = 5000, BH_HELI_COST = 15000, BH_CLOTHES_COST = 6000;
+let BH = null;
+let bhPlan = { allies: 0, heli: false, clothes: false };
+let gatherRing = null;
+const BANK_FRONT = { x: -40, z: -19 };
+const BANK_VAN = { x: -27, z: -4.6, h: -Math.PI / 2 };
+
+function bhHumans() {
+    const list = [{ id: myId || "yo", name: profile.name, outfit: profile.outfit, me: true }];
+    if (netOn) for (const r of remotes.values()) if (r.s && !r.s.lim) list.push({ id: r.id, name: r.name, outfit: r.outfit || null, me: false });
+    return list;
+}
+// reparte los papeles: el líder siempre entra al banco
+function bhAssign(humans, allies) {
+    const mem = humans.map((h) => Object.assign({ human: true }, h));
+    for (let i = 0; i < allies; i++) mem.push({ id: "ally" + i, name: ["El Flaco", "La Güera", "Toño", "El Chino"][i % 4], human: false, outfit: null });
+    const order = ["gunman", "driver", "gunman", "sniper", "gunman", "gunman", "gunman", "gunman"];
+    // los humanos primero escogen (en orden), los cómplices llenan lo que falte
+    mem.forEach((m, i) => { m.role = order[i] || "gunman"; });
+    // si hay un cómplice, que él maneje (así los jugadores entran al banco)
+    const humanDriver = mem.find((m) => m.human && m.role === "driver"), allyGun = mem.find((m) => !m.human && m.role === "gunman");
+    if (humanDriver && allyGun && humans.length <= 2) { humanDriver.role = "gunman"; allyGun.role = "driver"; }
+    return mem;
+}
+
+// ---------- mesa de planeación del banco ----------
+function bankPlanningBox(p) {
+    const H = HEISTS.bank;
+    const box = el("div", "margin-top:12px;padding:12px;border-radius:10px;background:rgba(255,215,63,.08);border:1px solid rgba(255,215,63,.35);", p);
+    el("div", "font-size:19px;font-weight:bold;color:#e5c44d;", box, H.name);
+    el("div", "font-size:13px;opacity:.85;margin:3px 0 8px;", box, "Necesitan ser al menos 3 (tú, tus amigos de la sala y cómplices contratados). Entre más sean, más fácil: la distracción dura más y el taladro va más rápido. Ganancia: " + H.payout);
+    const st = (crew.preps && crew.preps.bank) || {};
+    for (const pr of H.preps) {
+        const r = el("div", "display:flex;align-items:center;gap:10px;padding:4px 0;", box);
+        el("div", "flex:1;", r, (st[pr.id] ? "✅ " : "⬜ ") + pr.name + " — " + pr.desc);
+        if (!st[pr.id]) panelButton(r, "Hacer", !mission, () => startPrep("bank", pr.id), "#8ecbff");
+    }
+    const humans = bhHumans();
+    const need = Math.max(0, 3 - humans.length);
+    bhPlan.allies = Math.max(bhPlan.allies, need);
+    const mem = bhAssign(humans, bhPlan.allies);
+    el("div", "font-weight:bold;margin-top:10px;", box, "Tu equipo (" + mem.length + ")");
+    for (const m of mem) {
+        const r = el("div", "display:flex;gap:8px;padding:3px 0;", box);
+        el("div", "flex:1;", r, (m.human ? "🧑 " : "🕶 ") + m.name + (m.me ? " (tú)" : (m.human ? "" : " · cómplice " + fmt(BH_ALLY_COST))));
+        el("div", "font-weight:bold;color:" + (m.role === "sniper" ? "#8ecbff" : m.role === "driver" ? "#7dffa0" : "#ffb547") + ";", r, BH_ROLE_NAMES[m.role]);
+    }
+    const ra = el("div", "display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;", box);
+    panelButton(ra, "+ Contratar cómplice", mem.length < 6, () => { bhPlan.allies++; renderPlanning(); }, "#8ecbff");
+    panelButton(ra, "− Quitar cómplice", bhPlan.allies > need, () => { bhPlan.allies--; renderPlanning(); }, "#8ecbff");
+    el("div", "font-weight:bold;margin-top:10px;", box, "Formas de escapar (además de la camioneta)");
+    const re = el("div", "display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;", box);
+    panelButton(re, (bhPlan.heli ? "✅ " : "") + "🚁 Helicóptero " + fmt(BH_HELI_COST), true, () => { bhPlan.heli = !bhPlan.heli; renderPlanning(); }, "#d9a8ff");
+    panelButton(re, (bhPlan.clothes ? "✅ " : "") + "🧥 Cambio de ropa " + fmt(BH_CLOTHES_COST), true, () => { bhPlan.clothes = !bhPlan.clothes; renderPlanning(); }, "#d9a8ff");
+    const total = H.cost + bhPlan.allies * BH_ALLY_COST + (bhPlan.heli ? BH_HELI_COST : 0) + (bhPlan.clothes ? BH_CLOTHES_COST : 0);
+    const r = el("div", "display:flex;align-items:center;gap:10px;margin-top:10px;", box);
+    const ready = prepsDone("bank");
+    el("div", "flex:1;font-weight:bold;", r, ready ? "Todo listo · Costo total " + fmt(total) : "Termina las preparaciones");
+    panelButton(r, "Iniciar golpe", ready && !mission && cash >= total && mem.length >= 3, () => {
+        cash -= total;
+        const plan = { leader: myId || "yo", mem: mem.map((m) => ({ id: m.id, name: m.name, human: m.human, role: m.role, outfit: m.human ? (m.me ? profile.outfit : m.outfit) : null })), heli: bhPlan.heli, clothes: bhPlan.clothes, ep: Date.now() };
+        netEmit("bh", { op: "start", plan });
+        bhStart(plan);
+        closePanel();
+    });
+}
+
+// ---------- empezar (el líder y todos los de la sala) ----------
+function bhStart(plan) {
+    if (mission) cancelMission();
+    const me = plan.mem.find((m) => m.human && (m.id === (myId || "yo") || (!netOn && m.id === "yo")));
+    if (!me) return;   // no estás en este golpe
+    const N = plan.mem.length;
+    BH = { plan, me, role: me.role, leader: plan.leader === (myId || "yo"), phase: "gather", N, pot: 0, allies: [], van: null, done: false, escape: null, disguise: false, policeShown: false };
+    const preps = (crew.preps && crew.preps.bank) || {};
+    heist = { id: "bank", active: true, take: 0, cut: 0, hack: !!preps.hack, recon: !!preps.recon, car: !!preps.car, jammer: false, jamUntil: 0, distractUntil: 0, loud: false };
+    resetVault();
+    for (const n of bankShop.staff) n.subdued = false;
+    inv.drill = 1;
+    if (heist.recon) for (const g of bankShop.guards) g.marked = true;
+    startMission({ title: HEISTS.bank.name, steps: [{ start: () => {}, update: () => BH && BH.done }], onDone: () => {} });
+    if (BH.leader) bhSpawnAllies();
+    bhPhase("gather");
+    toast("💰 ¡Golpe al banco! Tu papel: " + BH_ROLE_NAMES[BH.role] + ". Reúnanse en el círculo amarillo de la guarida", 6);
+}
+function bhSpawnAllies() {
+    const d = hqDoor();
+    plan_allies: for (const m of BH.plan.mem) {
+        if (m.human) continue;
+        const a = BH.allies.length * 1.3;
+        const n = createNpc({ kind: "ally", x: d.x + Math.cos(a) * 2.2, z: d.z + Math.sin(a) * 2.2, yaw: 0 });
+        n.allyRole = m.role; n.allyName = m.name;
+        if (n.gun) n.gun.visible = true;
+        n.hp = 400;
+        BH.allies.push(n);
+        continue plan_allies;
+    }
+}
+
+// ---------- fases ----------
+function bhPhase(ph, data) {
+    if (!BH) return;
+    BH.phase = ph === "police" ? "inside" : ph;     // la policía llega en medio del robo
+    const m = mission;
+    if (ph === "gather") {
+        showGatherRing(hqDoor());
+        if (m) setObj(m, "Reúnanse en el círculo de la guarida", hqDoor());
+    } else if (ph === "ride") {
+        hideGatherRing();
+        bhCineRide();
+    } else if (ph === "entry") {
+        if (BH.role === "gunman") { showGatherRing(BANK_FRONT); if (m) setObj(m, "Reúnanse en la entrada del banco", BANK_FRONT); }
+        else if (m) setObj(m, BH.role === "sniper" ? "Cubre la entrada del banco desde la azotea" : "Espera en la camioneta con el motor prendido", null);
+    } else if (ph === "storm") {
+        hideGatherRing();
+        bhCineStorm();
+    } else if (ph === "police") {
+        if (!BH.policeShown) { BH.policeShown = true; bhCinePolice(); }
+    } else if (ph === "escape") {
+        BH.escape = data && data.kind;
+        bhCineEscape(BH.escape);
+    } else if (ph === "done") {
+        bhCineBag();
+    }
+}
+function bhSetPhase(ph, data) {
+    // el líder decide y avisa a todos
+    netEmit("bh", Object.assign({ op: "phase", ph }, data || {}));
+    bhPhase(ph, data);
+}
+function onBhEvent(e) {
+    if (e.op === "start") { if (!BH && e.plan) { toast("💰 " + (e.fromName || "Tu banda") + " empezó el golpe al banco", 4); bhStart(e.plan); } return; }
+    if (!BH) return;
+    if (e.op === "phase") { if (e.ph !== BH.phase) bhPhase(e.ph, e); }
+    else if (e.op === "loot") { BH.pot += Math.max(0, Math.min(200000, Number(e.amount) || 0)); }
+    else if (e.op === "at") { (BH.at = BH.at || {})[e.from] = e.v; }
+    else if (e.op === "abort") { bhEnd(false, "Se canceló el golpe"); }
+}
+
+// ---------- cada cuadro ----------
+let bhSendT = 0;
+function updateBH(dt) {
+    if (!BH) return;
+    const m = mission;
+    if (!m) { BH = null; hideGatherRing(); return; }
+    updateGatherRing(dt);
+    const pp = player.position;
+    // ¿quién está en el círculo? (cada uno avisa si está adentro)
+    bhSendT -= dt;
+    const ringPos = BH.phase === "gather" ? hqDoor() : (BH.phase === "entry" ? BANK_FRONT : null);
+    const inRing = ringPos && Math.hypot(pp.x - ringPos.x, pp.z - ringPos.z) < 3.2 && !vehicle;
+    if (netOn && bhSendT <= 0) { bhSendT = 0.4; netEmit("bh", { op: "at", v: inRing ? BH.phase : "" }); }
+    if (BH.phase === "gather") {
+        const humans = BH.plan.mem.filter((x) => x.human);
+        const ok = humans.filter((x) => (x.id === (myId || "yo") ? inRing : (BH.at && BH.at[x.id] === "gather")));
+        m.text = "Reúnanse en el círculo amarillo de la guarida (" + ok.length + "/" + humans.length + ")";
+        if (BH.leader && ok.length === humans.length) bhSetPhase("ride");
+    } else if (BH.phase === "entry") {
+        const gun = BH.plan.mem.filter((x) => x.human && x.role === "gunman");
+        const ok = gun.filter((x) => (x.id === (myId || "yo") ? inRing : (BH.at && BH.at[x.id] === "entry")));
+        if (BH.role === "gunman") m.text = "Reúnanse en la entrada del banco para entrar juntos (" + ok.length + "/" + gun.length + ")";
+        if (BH.leader && ok.length === gun.length) bhSetPhase("storm");
+    } else if (BH.phase === "inside") {
+        const v = bankVault, tag = heist.loud || BH.policeShown ? " · 🚨 La policía está afuera" : " · 🚓 Distracción: " + Math.max(0, Math.ceil(heist.distractUntil - elapsed)) + " s";
+        const taken = v.piles.filter((p) => p.taken).length;
+        if (BH.role === "gunman") {
+            if (!inv.bankCard && !v.gateOpen && !v.open) { setObj(m, "", v3(-50, 0, -46), F2_Y); m.text = "Sube al segundo piso por la tarjeta del gerente" + tag; }
+            else if (!v.gateOpen && !v.open) { setObj(m, "", v3(-40, 0, -42.6), BASE_Y); m.text = "Abre la reja del sótano con la tarjeta (E)" + tag; }
+            else if (!v.open) { const dr = v.drill; setObj(m, "", v3(-40, 0, -45.2), BASE_Y); m.text = (dr ? (dr.jam ? "¡Se atoró el taladro! Arréglalo (E)" : "Taladrando… " + Math.floor(dr.p * 100) + "%") : "Pon el taladro en la bóveda (E)") + tag; }
+            else { setObj(m, "", v3(-40, 0, -51), BASE_Y); m.text = "Llenen las bolsas (" + taken + " montones · " + fmt(BH.pot) + ")" + (taken >= 2 ? (BH.leader ? " · pulsa J cuando quieran escapar" : " · el líder decide cuándo escapar") : "") + tag; }
+        } else if (BH.role === "sniper") m.text = "Cubre a tu equipo desde la azotea" + tag + " · Botín: " + fmt(BH.pot);
+        else m.text = "Espera en la camioneta enfrente del banco" + tag + " · Botín: " + fmt(BH.pot);
+        // se acabó la distracción o hicieron ruido: llega la policía (con cinemática)
+        if (BH.leader && !BH.policeShown && (heist.loud || elapsed > heist.distractUntil || wanted >= 3)) bhSetPhase("police");
+        if (BH.leader && taken >= 2 && !BH.askedEscape && taken >= v.piles.length) bhAskEscape();
+    } else if (BH.phase === "getaway") {
+        const van = BH.vanRef;
+        const hd = hqDoor();
+        if (!m.target || Math.abs(m.target.x - hd.x) > 1 || Math.abs(m.target.z - hd.z) > 1) m.target = { x: hd.x, z: hd.z, y: 0 };
+        if (BH.escape === "clothes") {
+            const far = Math.hypot(pp.x + 40, pp.z + 40) > 150;
+            m.text = far ? "Lleva el botín a la guarida" : "Camina con calma y aléjate del banco (no corras ni saques el arma)";
+            bhDisguiseCheck();
+        } else {
+            m.text = wanted > 0 ? "Pierdan a la policía y lleven el botín a la guarida" : "Lleven el botín a la guarida";
+            void van;
+        }
+        if (Math.hypot(pp.x - hqDoor().x, pp.z - hqDoor().z) < 9 && wanted === 0 && !BH.finishing) { BH.finishing = true; bhSetPhase("done"); }
+    }
+    if (BH.leader) updateAllies(dt);
+}
+// el líder escoge cómo escapar (tecla G cuando ya hay botín)
+function bhAskEscape() {
+    if (!BH || !BH.leader || BH.askedEscape) return;
+    BH.askedEscape = true;
+    openPanel(() => {
+        const p = hud.panel;
+        p.innerHTML = "";
+        panelTitle(p, "¿CÓMO ESCAPAN?", "#ffd23f");
+        el("div", "margin:6px 0 12px;", p, "Botín en las bolsas: " + fmt(BH.pot) + ". Escoge la salida (todo el equipo la ve en cinemática).");
+        const opt = (label, desc, ok, kind) => {
+            const r = row(p);
+            el("div", "flex:1;", r, label + " — " + desc);
+            panelButton(r, ok ? "Escoger" : "No lo compraron", ok, () => { closePanel(); bhSetPhase("escape", { kind }); }, "#7dffa0");
+        };
+        opt("🚐 Camioneta", "salen corriendo, se suben y arrancan. Tendrán que perder a la policía.", true, "van");
+        opt("🚁 Helicóptero", "aterriza enfrente del banco y los saca volando hasta la guarida.", BH.plan.heli, "heli");
+        opt("🧥 Cambio de ropa", "se ponen uniformes de limpieza y salen caminando entre los policías.", BH.plan.clothes, "clothes");
+        const r = row(p);
+        panelButton(r, "Todavía no (seguir robando)", true, () => { BH.askedEscape = false; closePanel(); }, "#8ecbff");
+    });
+}
+
+// ---------- círculo de reunión ----------
+function showGatherRing(p) {
+    if (!gatherRing) {
+        const g = new THREE.Group();
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(3.0, 0.12, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.9 }));
+        ring.rotation.x = Math.PI / 2;
+        const fill = new THREE.Mesh(new THREE.CircleGeometry(3.0, 48), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.15, depthWrite: false }));
+        fill.rotation.x = -Math.PI / 2;
+        g.add(ring, fill);
+        scene.add(g);
+        gatherRing = g;
+    }
+    gatherRing.visible = true;
+    gatherRing.position.set(p.x, floorHeight(p.x, p.z, 1) + 0.12, p.z);
+}
+function hideGatherRing() { if (gatherRing) gatherRing.visible = false; }
+function updateGatherRing() { if (gatherRing && gatherRing.visible) gatherRing.children[0].scale.setScalar(1 + Math.sin(elapsed * 4) * 0.04); }
+
+// ---------- cómplices (los mueve el líder) ----------
+function updateAlly(n, dt, dx, dz, dist) {
+    const p = n.group.position;
+    npcGravity(n, dt);
+    n.crouchTarget = 0;
+    if (!BH) { n.walking = false; return false; }
+    // ¿dónde debe estar?
+    let goal = null;
+    if (BH.phase === "gather") goal = hqDoor();
+    else if (n.allyRole === "gunman" && (BH.phase === "entry" || BH.phase === "storm")) goal = BANK_FRONT;
+    else if (n.allyRole === "gunman" && BH.phase === "inside") goal = { x: -40 + (n.nid % 3 - 1) * 3, z: -31 };
+    else if (n.allyRole === "gunman" && BH.phase === "getaway") goal = player.position;
+    if (goal && Math.hypot(goal.x - p.x, goal.z - p.z) > (BH.phase === "getaway" ? 4 : 1.2)) {
+        if (Math.hypot(goal.x - p.x, goal.z - p.z) > 60) { p.set(goal.x + rnd(-2, 2), floorHeight(goal.x, goal.z, 1), goal.z + rnd(-2, 2)); }
+        else moveNpcToward(n, goal.x, goal.z, dt, 5);
+    } else n.walking = false;
+    // dispara a los policías que vea
+    n.fireT = (n.fireT || rnd(0.8, 1.5)) - dt;
+    let tgt = null, td = n.allyRole === "sniper" ? 140 : 38;
+    for (const o of npcs) {
+        if (!o.alive || !LAW[o.kind] || o.puppet) continue;
+        const d = Math.hypot(o.group.position.x - p.x, o.group.position.z - p.z);
+        if (d < td) { td = d; tgt = o; }
+    }
+    if (tgt) {
+        turnTo(n.group, yawTo(tgt.group.position.x - p.x, tgt.group.position.z - p.z), Math.min(1, dt * 8));
+        if (n.fireT <= 0) {
+            n.fireT = n.allyRole === "sniper" ? rnd(4, 6.5) : rnd(0.9, 1.6);
+            _ce.set(p.x, p.y + 1.6, p.z);
+            _ct.set(tgt.group.position.x, tgt.group.position.y + 1.3, tgt.group.position.z);
+            if (segmentClear(_ce, _ct)) {
+                npcMuzzle(v3(p.x, p.y + 1.45, p.z));
+                gunSound(n.allyRole === "sniper" ? "sniper" : "rifle", v3(p.x, p.y + 1.5, p.z), 0.8);
+                if (Math.random() < (n.allyRole === "sniper" ? 0.85 : 0.35)) {
+                    const dir = v3(_ct.x - _ce.x, 0, _ct.z - _ce.z).normalize();
+                    applyNpcHit(tgt, { dmg: n.allyRole === "sniper" ? 200 : 40, part: n.allyRole === "sniper" ? 2 : 1, zone: "torso", dir, point: _ct.clone(), blast: false, react: 1, weapon: n.allyRole === "sniper" ? "sniper" : "rifle" }, "ally");
+                }
+            }
+        }
+        return true;
+    }
+    if (BH.phase === "inside" && n.allyRole === "gunman") turnTo(n.group, yawTo(-40 - p.x, -40 - p.z), Math.min(1, dt * 3));
+    return false;
+}
+function updateAllies() { /* los mueve updateNpcs con updateAlly */ }
+
+// ---------- disfraz (cambio de ropa): los policías no te reconocen si te portas normal ----------
+function bhDisguiseCheck() {
+    if (!BH.disguise) return;
+    const suspicious = armedGun() || (keys["shift"] && playerMoving) || inCar();
+    if (suspicious) {
+        for (const n of npcs) {
+            if (!n.alive || !LAW[n.kind]) continue;
+            if (Math.hypot(n.group.position.x - player.position.x, n.group.position.z - player.position.z) < 20) {
+                BH.disguise = false;
+                triggerAlarm(3, 0, "🚨 ¡Te reconocieron! Se cayó el disfraz");
+                return;
+            }
+        }
+    }
+}
+
+// ---------- el botín (todos comparten la bolsa) ----------
+function bhLoot(amount) {
+    if (!BH) return;
+    BH.pot += amount;
+    netEmit("bh", { op: "loot", amount });
+}
+function bhEnd(ok, msg) {
+    const B = BH;
+    BH = null;
+    hideGatherRing();
+    if (mission) { const mm = mission; mission = null; cleanupMission(mm); }
+    for (const n of (B && B.allies) || []) if (!n.removed) removeNpc(n);
+    heist = null;
+    if (!ok && msg) toast("❌ " + msg, 4);
+}
+function bhPayout() {
+    const B = BH;
+    const humans = B.plan.mem.filter((m) => m.human).length, allies = B.N - humans;
+    const cutK = Math.min(0.5, allies * 0.1);
+    const mine = Math.round(B.pot * (1 - cutK) / humans);
+    cash += mine;
+    if (B.leader) crewAction({ t: "heistDone", h: "bank", amount: B.pot });
+    rememberPrep("bank", null, true);
+    saveGame();
+    cashSound();
+    openPanel(() => {
+        const p = hud.panel;
+        p.innerHTML = "";
+        panelTitle(p, "¡GOLPE COMPLETADO!", "#7dff9a");
+        el("div", "font-size:20px;margin:10px 0;", p, HEISTS.bank.name);
+        el("div", "font-size:17px;line-height:1.8;white-space:pre-line;", p,
+            "Botín total: " + fmt(B.pot) + "\n" +
+            (allies ? "Cómplices contratados (" + allies + "): −" + Math.round(cutK * 100) + "%\n" : "") +
+            "Repartido entre " + humans + " jugador" + (humans > 1 ? "es" : "") + "\n" +
+            "Tu parte: " + fmt(mine) + "\n\nRango del imperio: " + empireLevel());
+        el("div", "opacity:.75;font-size:13px;margin-top:8px;", p, "Deposita tu dinero en un cajero para que no lo pierdas si te derrotan.");
+        panelClose(p);
+    });
+}
+
+// =====================================================================
+// LAS CINEMÁTICAS DEL GOLPE
+// =====================================================================
+function crewActors(filter, x, z, yaw, opts) {
+    const list = BH.plan.mem.filter(filter);
+    return list.map((m, i) => {
+        const o = m.outfit ? Object.assign({}, m.outfit) : { top: "hoodie", topColor: 0x1d1f24, bottom: "pants", bottomColor: 0x22252a, denim: false };
+        return makeActor(o, x + (i % 3 - 1) * 1.1, z + Math.floor(i / 3) * 1.2, yaw, Object.assign({ mask: true, gun: true }, opts || {}));
+    });
+}
+
+// 1) se suben a la camioneta en la guarida, la camioneta deja al francotirador y llega al banco
+// hacia dónde da la puerta de la guarida (afuera) y de lado
+function hqAxes() {
+    const sd = PROP_BY_ID.hq.b[2];
+    const n = sd === "W" ? [-1, 0] : sd === "E" ? [1, 0] : sd === "N" ? [0, -1] : [0, 1];
+    return { n, t: [-n[1], n[0]] };
+}
+function bhCineRide() {
+    const d = hqDoor(), B = SNIPER_BLDGS[0];
+    const { n: N2, t: T2 } = hqAxes();
+    const at = (a, b, y) => [d.x + N2[0] * a + T2[0] * b, y || 0, d.z + N2[1] * a + T2[1] * b];
+    const hasSniper = BH.plan.mem.some((m) => m.role === "sniper");
+    const vanH = -Math.PI / 2;    // mira a +x
+    let van = null, crew = [], sn = null;
+    const shots = [
+        { dur: 3.2, text: "Todos a la camioneta. Nadie habla, nadie se quita la máscara.", fadeIn: true,
+            start: (C) => {
+                const vp = at(7.5, 0);
+                van = cineCar(0x22252a, "car", "van", vp[0], vp[2], yawTo(T2[0], T2[1]));
+                const c0 = at(1.5, -2);
+                crew = crewActors(() => true, c0[0], c0[2], yawTo(N2[0], N2[1]), {});
+                crew.forEach((a, i) => { const p1 = at(5.2, -0.8 + i * 0.4), p2 = at(6.6, -0.4); actorGo(a, [[p1[0], p1[2]], [p2[0], p2[2]]], 3.2, true, true); });
+            },
+            cam: (u) => { const k = smooth(u), A = at(13, -9 + k * 2, 2.4), L = at(5, 0, 1.1); return [...A, ...L]; } },
+        { dur: 2.6, text: "", fadeOut: true,
+            update: (u, dt) => { const sp = dt * (4 + u * 20); van.position.x += T2[0] * sp; van.position.z += T2[1] * sp; },
+            cam: () => [van.position.x - T2[0] * 7 + N2[0] * 5, 1.0, van.position.z - T2[1] * 7 + N2[1] * 5, van.position.x, 0.8, van.position.z] }
+    ];
+    if (hasSniper) {
+        const sx = B.door.x, sz = B.door.z;
+        shots.push({ dur: 3.6, text: "Tú subes a la azotea. Nos cubres desde arriba.", fadeIn: true,
+            start: () => {
+                van.position.set(sx - 16, 0, sz - 9.0); van.rotation.y = vanH;
+                const m = BH.plan.mem.find((x) => x.role === "sniper");
+                sn = makeActor(m.outfit || {}, sx - 2, sz - 8, Math.PI, { mask: true });
+                const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.1, 1.2), mat(0x222222)); rifle.position.set(0.15, 0.2, 0.1); rifle.rotation.x = 0.3; sn.h.bones.chest.add(rifle);
+                sn.h.root.visible = false;
+            },
+            update: (u, dt) => {
+                if (u < 0.35) van.position.x += dt * (1 - u / 0.35) * 14;
+                if (u > 0.38 && !sn.h.root.visible) { sn.h.root.visible = true; sn.h.root.position.set(van.position.x + 0.5, 0, van.position.z + 1.4); actorGo(sn, [[sx, sz - 2.5], [sx, sz]], 3.5, true, true); }
+            },
+            cam: camMove([sx + 9, 3.5, sz - 14], [sx + 7, 4.5, sz - 12], [sx - 4, 1.2, sz - 6], [sx, 2.5, sz]) });
+    }
+    shots.push({ dur: 3.4, text: "Llegamos. Cinco minutos, ni uno más.", fadeIn: true,
+        start: () => { van.position.set(BANK_VAN.x - 30, 0, BANK_VAN.z); van.rotation.y = vanH; },
+        update: (u, dt) => { const target = BANK_VAN.x; van.position.x += (target - van.position.x) * Math.min(1, dt * 2.2); },
+        cam: camMove([-52, 1.6, -9], [-50, 2.4, -10], [-30, 1, -4], [-27, 1, -4.6]) });
+    shots.push({ dur: 3.0, text: "",
+        start: () => {
+            van.position.set(BANK_VAN.x, 0, BANK_VAN.z);
+            const gun = crewActors((m) => m.role === "gunman", BANK_VAN.x - 1, BANK_VAN.z - 2, Math.PI, {});
+            gun.forEach((a, i) => actorGo(a, [[BANK_FRONT.x + (i - 1) * 1.4, BANK_FRONT.z + 1.2]], 4.5, true, false));
+        },
+        cam: camMove([-33, 1.4, -14], [-35, 1.6, -15], [-27, 1.2, -5], [-38, 1.2, -16]) });
+    playCinematic(shots, () => bhAfterRide(), { title: "EL GRAN GOLPE" });
+}
+function bhAfterRide() {
+    if (!BH) return;
+    const B = SNIPER_BLDGS[0];
+    holster();
+    if (BH.role === "sniper") {
+        player.position.copy(B.roofSpot); yaw = 0; pitch = -0.08;
+        inv.owned.sniper = true; inv.reserve.sniper = Math.max(inv.reserve.sniper || 0, 20); if (!inv.mag.sniper) inv.mag.sniper = WEAPONS.sniper.mag;
+        equipSlot("sniper");
+        toast("🎯 Estás en la azotea con el rifle. Cubre la entrada del banco", 4);
+    } else if (BH.role === "driver") {
+        // el conductor tiene la camioneta (es suya: los demás se suben de pasajeros con F)
+        const c = makeCar(BANK_VAN.x, BANK_VAN.z, BANK_VAN.h, 0x22252a, "car", "van");
+        c.maxSpeed = 46;
+        BH.vanRef = c;
+        player.position.set(c.x, 0, c.z);
+        enterCar(c);
+        toast("🚐 Espera aquí. Cuando salgan, que se suban (F) y arrancas", 4);
+    } else {
+        player.position.set(BANK_FRONT.x + rnd(-1.5, 1.5), 0, BANK_FRONT.z + rnd(0.5, 2));
+        yaw = 0; pitch = 0;
+        if (!inv.owned.rifle) { inv.owned.rifle = true; inv.mag.rifle = 30; inv.reserve.rifle = 90; }
+        equipSlot("rifle");
+    }
+    velocityY = 0;
+    if (BH.leader) {
+        // si el conductor es cómplice, la camioneta es del líder (con chofer)
+        if (!BH.plan.mem.some((m) => m.human && m.role === "driver")) {
+            const c = makeCar(BANK_VAN.x, BANK_VAN.z, BANK_VAN.h, 0x22252a, "car", "van");
+            addDriver(c, false);
+            BH.vanRef = c;
+            mission.spawned.push({ isCar: true, c });
+        }
+        // los cómplices a su lugar
+        for (const n of BH.allies) {
+            const p = n.group.position;
+            if (n.allyRole === "sniper") p.set(B.roofSpot.x - 3, B.h + 0.05, B.roofSpot.z - 3);
+            else if (n.allyRole === "driver") { p.set(BANK_VAN.x, 0, BANK_VAN.z + 3); n.group.visible = false; }
+            else p.set(BANK_FRONT.x + rnd(-2, 2), 0, BANK_FRONT.z + rnd(0.5, 2));
+        }
+    }
+    bhPhase("entry");
+}
+
+// 2) entran al banco: las puertas se abren y la gente se asusta
+function bhCineStorm() {
+    let crew = [], hostages = [];
+    const shots = [
+        { dur: 2.2, text: "", fadeIn: true,
+            start: () => {
+                crew = crewActors((m) => m.role === "gunman", BANK_FRONT.x, BANK_FRONT.z, Math.PI, { aim: true });
+            },
+            cam: camMove([-34, 1.0, -12.5], [-35, 1.1, -13.5], [-40, 1.6, -20], [-40, 1.8, -22]) },
+        { dur: 3.8, text: "¡Todo el mundo al suelo! ¡Nadie se mueve y nadie sale lastimado!", shake: 0.03,
+            start: () => {
+                crew.forEach((a, i) => { a.h.root.position.set(-40 + (i - 1) * 1.3, 0, -22.5); actorGo(a, [[-40 + (i - 1) * 2.6, -29]], 5.5, true); a.aim = 1; });
+                // los rehenes se asustan
+                hostages = bankShop.staff.filter((n) => n.alive && Math.abs(n.group.position.y) < 1);
+                hostages.forEach((n, i) => setTimeout(() => { n.subdued = true; n.handsT = 2; }, 300 + i * 120));
+                noiseBurst(0.6, 0.5, 1400); tone(880, 0.4, 0.05, "sawtooth", 0.2); tone(990, 0.5, 0.04, "sawtooth", 0.35);
+            },
+            cam: camMove([-46, 3.2, -38], [-45, 2.8, -36.5], [-40, 1.4, -25], [-40, 1.2, -28]) },
+        { dur: 2.6, text: "Nadie va a llamar a nadie… ¿verdad?",
+            cam: (u) => { const n = bankShop.staff.find((x) => x.alive && x.subdued) || bankShop.staff[0]; const p = n.group.position; return [p.x + 1.4, 1.2 + u * 0.2, p.z + 1.6, p.x, 0.9, p.z]; } }
+    ];
+    playCinematic(shots, () => {
+        if (!BH) return;
+        for (const n of bankShop.staff) if (n.alive && Math.abs(n.group.position.y) < 1) n.subdued = true;
+        heist.distractUntil = elapsed + 240 + 60 * Math.max(0, BH.N - 3);
+        if (BH.role === "gunman") { player.position.set(-40 + rnd(-2, 2), 0, -28); yaw = Math.PI; if (!equipped) equipSlot("rifle"); }
+        BH.phase = "inside";
+        toast("📞 La distracción tiene ocupada a la policía " + Math.round((heist.distractUntil - elapsed) / 60) + " min. ¡Rápido!", 5);
+    }, { title: "LA ENTRADA" });
+}
+
+// 3) llega la policía
+function bhCinePolice() {
+    const cars2 = [];
+    const shots = [
+        { dur: 4.2, text: "¡Policía! ¡Salgan con las manos en alto!", fadeIn: true,
+            start: () => {
+                for (let i = 0; i < 3; i++) {
+                    const c = cineCar(0x1d1f24, "police", "patrulla", -110 - i * 14, 4.6 - (i % 2) * 9.2, -Math.PI / 2);
+                    cars2.push({ c, stopX: -58 + i * 9, cops: [] });
+                }
+            },
+            update: (u, dt) => {
+                for (const it of cars2) {
+                    const c = it.c;
+                    if (c.position.x < it.stopX) c.position.x += dt * (it.stopX - c.position.x > 6 ? 26 : 9);
+                    else if (!it.out) {
+                        it.out = true;
+                        c.rotation.y += 0.3;
+                        noiseBurst(0.35, 0.3, 500);
+                        for (let k = 0; k < 2; k++) {
+                            const a = makeActor({ top: "long", topColor: 0x2a4f9a, bottom: "pants", bottomColor: 0x1b2a4a, hat: { type: "police", color: 0x13234a }, badge: true }, c.position.x + 1.5, c.position.z + (k ? 1.6 : -1.6), Math.PI, { gun: true, aim: true });
+                            a.crouch = 0.6;
+                            it.cops.push(a);
+                        }
+                    }
+                }
+                if (Math.floor(elapsed * 6) % 2 === 0) tone(1500, 0.08, 0.03, "square");
+            },
+            cam: camMove([-44, 1.2, -16], [-46, 2.0, -17], [-70, 1.2, 2], [-58, 1.2, 1]) }
+    ];
+    playCinematic(shots, () => {
+        if (!heist) return;
+        heist.distractUntil = 0;
+        heist.loud = true;
+        triggerAlarm(4, 0, "🚨 ¡Llegó la policía al banco!", false);
+    }, { title: "LLEGÓ LA POLICÍA" });
+}
+
+// 4) el escape
+function bhCineEscape(kind) {
+    const gunmen = BH.plan.mem.filter((m) => m.role === "gunman");
+    let crew = [];
+    if (kind === "heli") {
+        let heliM = null, rotor = null;
+        const shots = [
+            { dur: 4.0, text: "¡Ahí viene el helicóptero! ¡Corran!", fadeIn: true,
+                start: () => {
+                    const g = new THREE.Group();
+                    const body = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 12), mat(0x111317, { metalness: 0.4, roughness: 0.4 })); body.scale.set(1, 0.85, 1.7); g.add(body);
+                    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.35, 5, 8), mat(0x111317)); tail.rotation.x = Math.PI / 2; tail.position.z = 4; g.add(tail);
+                    for (const sx of [-1, 1]) { const sk = new THREE.Mesh(UNIT_BOX, mat(0x333333)); sk.scale.set(0.1, 0.1, 3); sk.position.set(sx, -1.3, 0); g.add(sk); }
+                    rotor = new THREE.Group(); rotor.position.y = 1.4;
+                    for (let i = 0; i < 2; i++) { const b = new THREE.Mesh(UNIT_BOX, mat(0x222222)); b.scale.set(0.3, 0.05, 10); b.rotation.y = i * Math.PI / 2; rotor.add(b); }
+                    g.add(rotor);
+                    g.position.set(-40, 40, -2);
+                    scene.add(g); cine.props.push(g);
+                    heliM = g;
+                    crew = crewActors((m) => m.role === "gunman", -40, -22, 0, { bag: true });
+                },
+                update: (u, dt) => {
+                    rotor.rotation.y += dt * 30;
+                    heliM.position.y = Math.max(1.6, 40 - u * 50);
+                    if (u > 0.5) crew.forEach((a, i) => { if (!a.path.length && !a.gone) { a.gone = true; actorGo(a, [[-40 + (i - 1) * 0.8, -3]], 5.5, true, true); } });
+                    if (Math.random() < dt * 8) smokePuff(v3(-40 + rnd(-4, 4), 0.3, -2 + rnd(-4, 4)), 0xc8c0b0, 2.5, 1.2, 0.3);
+                },
+                cam: camMove([-27, 2, -14], [-29, 3, -16], [-40, 6, -2], [-40, 2, -3]) },
+            { dur: 3.8, text: "Adiós, Costa Neón…",
+                update: (u, dt) => { rotor.rotation.y += dt * 30; heliM.position.y = 1.6 + u * u * 60; heliM.position.x += dt * u * 25; heliM.rotation.z = -u * 0.2; },
+                cam: (u) => [-40 - 18, 4 + u * 20, -2 - 18, heliM.position.x, heliM.position.y, heliM.position.z], fadeOut: true }
+        ];
+        playCinematic(shots, () => {
+            if (!BH) return;
+            const d = hqDoor();
+            if (BH.role !== "driver" || true) { if (vehicle) exitCar(); player.position.set(d.x + rnd(-1, 1), 0, d.z + rnd(-1, 1)); }
+            clearWanted();
+            BH.phase = "getaway";
+            if (BH.leader && !BH.finishing) { BH.finishing = true; setTimeout(() => bhSetPhase("done"), 800); }
+        }, { title: "ESCAPE POR AIRE" });
+        return;
+    }
+    if (kind === "clothes") {
+        const shots = [
+            { dur: 2.4, text: "Rápido, pónganse los uniformes…", fadeIn: true,
+                start: () => { noiseBurst(0.5, 0.15, 3000); },
+                cam: camMove([-46, 9.5, -50], [-45, 9.3, -49], [-50, 8, -46], [-50, 8, -46.5]) },
+            { dur: 4.2, text: "Con calma. Somos del personal de limpieza.",
+                start: () => {
+                    crew = crewActors((m) => m.role === "gunman", -40, -26, 0, { gun: false, mask: false });
+                    crew.forEach((a, i) => { a.h.root.traverse((m) => { if (m.isMesh && m.material && m.material.color && !/body|skin|eye|brow|hair/i.test(m.material.name || "")) { m.material = m.material.clone(); m.material.color.setHex(0x8aa0b4); } }); actorGo(a, [[-40 + (i - 1) * 1.2, -10], [-55 + i, -6]], 1.5, false); });
+                },
+                cam: camMove([-30, 1.6, -8], [-32, 1.6, -9], [-40, 1.2, -18], [-44, 1.2, -9]) }
+        ];
+        playCinematic(shots, () => {
+            if (!BH) return;
+            if (BH.role === "gunman") {
+                profile.outfit._real = profile.outfit._real || JSON.parse(JSON.stringify(profile.outfit));
+                Object.assign(profile.outfit, { top: "long", topColor: 0x8aa0b4, bottom: "pants", bottomColor: 0x5a6b7a, denim: false, hat: { type: "cap", color: 0x5a6b7a } });
+                if (typeof refreshPlayerLook === "function") refreshPlayerLook();
+                holster();
+                player.position.set(-44 + rnd(-1, 1), 0, -10);
+                BH.disguise = true;
+            }
+            clearWanted();
+            BH.phase = "getaway";
+            toast("🧥 Disfrazados. No corras ni saques el arma cerca de los policías", 5);
+        }, { title: "CAMBIO DE ROPA" });
+        return;
+    }
+    // camioneta
+    const humanDriver = BH.plan.mem.some((m) => m.human && m.role === "driver");
+    let van = null;
+    const shots = [
+        { dur: 3.4, text: "¡Vámonos, vámonos, vámonos!", fadeIn: true,
+            start: () => {
+                van = cineCar(0x22252a, "car", "van", BANK_VAN.x, BANK_VAN.z, BANK_VAN.h);
+                crew = crewActors((m) => m.role === "gunman", -40, -23, 0, { bag: true });
+                crew.forEach((a, i) => actorGo(a, [[-40 + (i - 1), -14], [BANK_VAN.x - 1.5, BANK_VAN.z - 1.6]], 6, true, true));
+            },
+            cam: camMove([-46, 1.2, -9], [-44, 1.4, -10], [-40, 1.2, -20], [-30, 1.2, -6]) },
+        { dur: 2.6, text: humanDriver ? "" : "¡Písale!", fadeOut: !humanDriver,
+            update: (u, dt) => { if (!humanDriver) { van.position.x += dt * (6 + u * 30); van.rotation.z = Math.sin(elapsed * 30) * 0.01; } },
+            cam: (u) => [van.position.x - 6, 0.6, van.position.z - 4, van.position.x + 3, 0.9, van.position.z] }
+    ];
+    playCinematic(shots, () => {
+        if (!BH) return;
+        if (humanDriver) {
+            // el conductor es un jugador: a la camioneta (los demás con F de pasajeros)
+            if (BH.role === "gunman") { player.position.set(BANK_VAN.x - 1.5, 0, BANK_VAN.z - 2.5); yaw = -Math.PI / 2; toast("🚐 ¡Súbete a la camioneta con F!", 4); }
+        } else {
+            // chofer cómplice: los deja lejos y la policía les pierde la pista (un poco)
+            const spot = { x: 120 + rnd(-10, 10), z: 85 };
+            if (BH.role !== "sniper") { if (vehicle) exitCar(); player.position.set(spot.x, 0, spot.z); }
+            if (BH.leader && BH.vanRef && cars.includes(BH.vanRef)) { BH.vanRef.x = spot.x + 4; BH.vanRef.z = spot.z; placeCar(BH.vanRef); removeDriver(BH.vanRef); }
+            wanted = Math.max(1, Math.min(wanted, 2));
+            lastKnown.set(-40, 0, -10); lastSeenAt = elapsed - 10;
+        }
+        BH.phase = "getaway";
+    }, { title: "ESCAPE" });
+}
+
+// 5) en la guarida: abren la bolsa y ven el dinero
+function bhCineBag() {
+    const d = hqDoor();
+    let bag = null, top = null, txtShown = 0;
+    const shots = [
+        { dur: 4.6, text: "", fadeIn: true,
+            start: () => {
+                const g = new THREE.Group();
+                const tb = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 1.4), interiorMat("woodDark")); tb.position.y = 0.95; g.add(tb);
+                for (const [sx, sz] of [[-1.1, -0.6], [1.1, -0.6], [-1.1, 0.6], [1.1, 0.6]]) { const l = new THREE.Mesh(UNIT_BOX, mat(0x3a2a1f)); l.scale.set(0.1, 0.95, 0.1); l.position.set(sx, 0.47, sz); g.add(l); }
+                bag = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.55, 0.65), mat(0x1a1a1c, { roughness: 0.85 })); bag.position.y = 1.28; g.add(bag);
+                for (let i = 0; i < 14; i++) { const st = new THREE.Mesh(cashStackGeo(), vcMat); st.position.set(-0.5 + (i % 7) * 0.16, 1.5 + Math.floor(i / 7) * 0.08, -0.12 + Math.floor(i / 7) * 0.2); st.rotation.y = rnd(-0.2, 0.2); g.add(st); }
+                top = new THREE.Group(); top.position.set(0, 1.56, -0.32);
+                const lid = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.05, 0.65), mat(0x1a1a1c)); lid.position.z = 0.32; top.add(lid);
+                g.add(top);
+                // la guarida por dentro (un cuarto armado lejos, bajo la ciudad)
+                const room = new THREE.Group();
+                const wallM = mat(0x5a524a, { roughness: 0.95 }), floorM = interiorMat("concrete");
+                const fl = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 10), floorM); fl.position.y = -0.1; room.add(fl);
+                for (const [x, z, sx, sz] of [[0, -5, 10, 0.2], [-5, 0, 0.2, 10], [5, 0, 0.2, 10], [0, 5, 10, 0.2]]) { const w2 = new THREE.Mesh(new THREE.BoxGeometry(sx, 4, sz), wallM); w2.position.set(x, 2, z); room.add(w2); }
+                const ce = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 10), mat(0x3a342e)); ce.position.y = 4; room.add(ce);
+                const bulb = new THREE.Mesh(SMALL_SPH, new THREE.MeshBasicMaterial({ color: 0xffe0a0 })); bulb.scale.setScalar(0.12); bulb.position.set(0, 2.9, 0); room.add(bulb);
+                const lamp = new THREE.PointLight(0xffd59a, 30, 12, 1.6); lamp.position.set(0, 2.8, 0); room.add(lamp);
+                const map = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 1.4), mat(0xd8c9a0)); map.position.set(0, 2.1, -4.88); room.add(map);
+                for (let i = 0; i < 4; i++) { const pin = new THREE.Mesh(SMALL_SPH, basic(0xd84e4e)); pin.scale.setScalar(0.04); pin.position.set(-0.7 + i * 0.45, 2.0 + (i % 2) * 0.3, -4.85); room.add(pin); }
+                room.add(g);
+                room.position.set(0, -200, 0);
+                scene.add(room); cine.props.push(room);
+                bag.userData.g = room;
+                tone(300, 0.3, 0.04, "sawtooth");
+            },
+            update: (u) => {
+                top.rotation.x = -Math.min(1, u * 2.2) * 1.9;
+                if (u > 0.45 && txtShown === 0) { txtShown = 1; cashSound(); }
+                hud.cineSub.textContent = u > 0.45 ? "💰 " + fmt(Math.round(BH.pot * Math.min(1, (u - 0.45) * 2.5))) : "…";
+                hud.cineSub.style.opacity = 1;
+            },
+            cam: (u) => { const g = bag.userData.g.position; return [g.x + 1.6 - u * 0.4, g.y + 2.6 - u * 0.4, g.z + 1.4 - u * 0.3, g.x, g.y + 1.4, g.z]; } }
+    ];
+    playCinematic(shots, () => { if (!BH) return; bhPayout(); BH.done = true; const mm = mission; mission = null; if (mm) cleanupMission(mm); for (const n of BH.allies) if (!n.removed) removeNpc(n); BH = null; heist = null; if (profile.outfit._real) { Object.assign(profile.outfit, profile.outfit._real); delete profile.outfit._real; if (typeof refreshPlayerLook === "function") refreshPlayerLook(); } }, { title: "¡LO LOGRAMOS!" });
 }
 
 // ---------- MINIJUEGO DE HACKEO ----------
@@ -13137,6 +15990,7 @@ function netStart(mode, code) {
                 roomCode = res.code;
                 myId = res.id;
                 if (res.crew) crew = res.crew;
+                setTimeout(mergeMyProps, 400);
                 if (first) netJoined(res); else { hostId = res.host || hostId; if (res.world) for (const k in res.world) applyWS(k, res.world[k]); }
                 finish(res);
             });
@@ -13180,7 +16034,7 @@ function addRemote(it) {
     gun.position.set(0, -0.06, 0);
     gun.visible = false;
     h.bones.haR.add(gun);
-    const r = { id: it.id, name: it.name, h, tag, gun, car: null, carKey: "", x: 0, y: 0, z: 0, yaw: 0, phase: 0, move: 0, aim: 0, init: false, s: null };
+    const r = { id: it.id, name: it.name, h, tag, gun, car: null, carKey: "", x: 0, y: 0, z: 0, yaw: 0, phase: 0, move: 0, aim: 0, init: false, s: null, outfit: it.outfit || null };
     remotes.set(it.id, r);
     return r;
 }
@@ -13246,7 +16100,7 @@ function updateRemote(r, dt) {
     r.aim += (((s.eq && s.eq !== "grenade") || s.pu ? 1 : 0) - r.aim) * Math.min(1, dt * (s.pu ? 20 : 8));
     r.phase += dt * (speed > 0.6 ? (speed > 8 ? 11 : 6.5) : 0);
     r.gun.visible = !!(s.eq && s.eq !== "grenade");
-    poseHuman(r.h, { phase: r.phase, move: r.move, run: speed > 8, aim: r.aim, twoHand: true, t: elapsed });
+    poseHuman(r.h, { phase: r.phase, move: r.move, run: speed > 8, aim: r.aim, twoHand: true, t: elapsed, crouch: s.cr ? 1 : 0 });
 }
 
 function netUpdate(dt) {
@@ -13257,7 +16111,7 @@ function netUpdate(dt) {
         const pp = player.position;
         socket.volatile.emit("state", {
             x: +pp.x.toFixed(2), y: +pp.y.toFixed(2), z: +pp.z.toFixed(2), yaw: +viewYaw.toFixed(3),
-            eq: equipped, dead, pu: punchT > 0 ? 1 : 0,
+            eq: equipped, dead, pu: punchT > 0 || meleeT > 0 ? 1 : 0, me: meleeEq || undefined, cr: crouched ? 1 : undefined,
             veh: vehicle ? { k: vehicle.kind, c: vehicle.color, h: +vehicle.heading.toFixed(3), m: vehicle.model || undefined } : null,
             ride: ride ? { id: ride.id, seat: ride.seat } : null,
             money: Math.round(cash + bank), w: wanted, emp: Math.round(empireValue())
@@ -13279,6 +16133,8 @@ function handleNetEvent(e) {
         gunfireAt(v3(e.a[0], 0, e.a[2]), e.s ? 9 : 0);
     } else if (e.type === "npcHit") { onNpcHit(e);
     } else if (e.type === "npcRun") { onNpcRun(e);
+    } else if (e.type === "npcMelee") { onNpcMelee(e);
+    } else if (e.type === "sever") { onSever(e);
     } else if (e.type === "npcPunch") { onNpcPunch(e);
     } else if (e.type === "npcDied") { onNpcDied(e);
     } else if (e.type === "carHit") { const c = ownedCar(e.id); if (c) damageCar(c, e.a);
@@ -13306,6 +16162,16 @@ function handleNetEvent(e) {
     } else if (e.type === "pile" && bankVault) {
         const pile = bankVault.piles[e.i];
         if (pile && !pile.taken) { pile.taken = true; pile.meshes.forEach((m) => { m.visible = false; }); }
+    } else if (e.type === "bh") {
+        onBhEvent(e);
+    } else if (e.type === "money") {
+        if (e.to === myId || !e.to) onMoney(e);
+    } else if (e.type === "backLoot") {
+        const sh = shops[e.s], L = sh && sh.backLoot && sh.backLoot[e.i];
+        if (L && !L.taken) { L.taken = true; L.meshes.forEach((m) => { m.visible = false; }); }
+    } else if (e.type === "backKick") {
+        const sh = shops[e.s];
+        if (sh && sh.backDoor && sh.backDoor.locked) { sh.backDoor.locked = false; sh.backDoor.set(true); if (Math.hypot(sh.x - pp.x, sh.z - pp.z) < 60) noiseBurst(0.3, 0.6, 400); }
     } else if (e.type === "case") {
         const gc = glassCases[e.i];
         if (gc) {
@@ -13313,7 +16179,10 @@ function handleNetEvent(e) {
             if (e.looted) { gc.looted = true; gc.gems.forEach((m) => { m.visible = false; }); }
         }
     } else if (e.type === "alarm") {
-        if (Math.hypot(e.x - pp.x, e.z - pp.z) < 160) triggerAlarm(e.stars, e.delay, "🚨 Tu banda activó una alarma cerca de ti", true);
+        // solo te buscan si estabas cerca (o si están juntos en el golpe al banco)
+        const inBankJob = heist && heist.active && heist.id === "bank" && e.heist === "bank";
+        if (inBankJob) triggerAlarm(e.stars, e.delay, "🚨 ¡Los vieron! Toda la banda tiene estrellas", true);
+        else if (Math.hypot(e.x - pp.x, e.z - pp.z) < 45) triggerAlarm(e.stars, e.delay, "🚨 Tu banda activó una alarma junto a ti", true);
     } else if (e.type === "heist") {
         if (!mission) {
             toast("💰 " + (e.fromName || "Tu banda") + " empezó: " + HEISTS[e.id].name + ". ¡Únete!", 5);
@@ -13383,9 +16252,10 @@ function registerSyncObjects() {
     stealthDoors.forEach((d, i) => {
         const p = new THREE.Vector3();
         d.piv.getWorldPosition(p);
-        regSync("d" + i, p, () => d.open ? 1 : 0, (v) => {
-            if (!!v === d.open) return;
-            d.set(!!v);
+        regSync("d" + i, p, () => (d.open ? 1 : 0) + (d.locked ? 2 : 0), (v) => {
+            if (d.locked !== undefined) d.locked = !!(v & 2);
+            if (!!(v & 1) === d.open) return;
+            d.set(!!(v & 1));
             if (Math.hypot(p.x - player.position.x, p.z - player.position.z) < 25) doorSound(d.open);
         });
     });
@@ -13735,6 +16605,7 @@ function updateTrafficClient(dt) {
         const nv = cur + diff * Math.min(1, dt * 5);
         if (c.axis === "x") c.x = nv; else c.z = nv;
         c.speed = c.netV;
+        applyTrafficLane(c);
         placeCar(c);
     }
 }
@@ -13842,223 +16713,6 @@ function netWorldUpdate(dt) {
 }
 
 // =====================================================================
-// EL AMIGO DORMIDO: aparece dormido en una banqueta o callejón (signo ? en
-// el mapa). Lo despiertas con E y te pide Freddy coins. Si le das, por buena
-// persona te regresa $1,000. Cambia de lugar cada 10 minutos (igual para todos).
-// =====================================================================
-const AMIGO_PIC = {
-    dormido: "personajes/amigo_dormido.jpg", despierto: "personajes/amigo_despierto.jpg",
-    enojado: "personajes/amigo_enojado.jpg", feliz: "personajes/amigo_feliz.jpg"
-};
-const AMIGO_ASK = 500, AMIGO_GIVE = 1000, AMIGO_SLOT = 600000;
-let amigo = null, amigoTalk = null;
-
-function amigoSpots() {
-    // junto a paredes de edificios (con la pared a la espalda), en banquetas y callejones
-    const R = mulberry32(9090), spots = [];
-    const cand = colliders.filter((c) => c.maxY > 7 && c.maxX - c.minX > 8 && c.maxZ - c.minZ > 8 && Math.abs(c.minX) < 540 && Math.abs(c.minZ) < 540);
-    for (let tries = 0; tries < 600 && spots.length < 70; tries++) {
-        const c = cand[Math.floor(R() * cand.length)];
-        if (!c) break;
-        const side = Math.floor(R() * 4), u = 0.2 + R() * 0.6;
-        let x, z, yaw;
-        if (side === 0) { x = c.minX + (c.maxX - c.minX) * u; z = c.maxZ + 0.5; yaw = 0; }
-        else if (side === 1) { x = c.minX + (c.maxX - c.minX) * u; z = c.minZ - 0.5; yaw = Math.PI; }
-        else if (side === 2) { x = c.maxX + 0.5; z = c.minZ + (c.maxZ - c.minZ) * u; yaw = -Math.PI / 2; }
-        else { x = c.minX - 0.5; z = c.minZ + (c.maxZ - c.minZ) * u; yaw = Math.PI / 2; }
-        // mira hacia afuera de la pared: el modelo ve hacia -Z
-        yaw += Math.PI;
-        if (nearCollider(x, z, 0.3) || floorHeight(x, z, 1) > 0.3) continue;
-        if (ROADS.some((r) => Math.abs(x - r) < 6.5 || Math.abs(z - r) < 6.5)) continue;   // no en medio de la calle
-        if (spots.some((s) => Math.hypot(s.x - x, s.z - z) < 60)) continue;
-        spots.push({ x, z, yaw });
-    }
-    return spots;
-}
-
-// Él mismo es la foto: un recorte de su cuerpo parado en la banqueta (siempre te da la cara).
-// Para hablarle tienes que mirarlo y estar cerca.
-const AMIGO_CUT = {
-    dormido: "personajes/amigo_dormido_c.png", despierto: "personajes/amigo_despierto_c.png",
-    enojado: "personajes/amigo_enojado_c.png", feliz: "personajes/amigo_feliz_c.png"
-};
-function createAmigo() {
-    const spots = amigoSpots();
-    if (!spots.length) return;
-    const loader = new THREE.TextureLoader(), tex = {};
-    for (const k in AMIGO_CUT) {
-        tex[k] = loader.load(AMIGO_CUT[k], (t) => { t.userData.aspect = t.image.width / t.image.height; if (amigo && amigo.state === k) amigoSetState(k); });
-        tex[k].colorSpace = THREE.SRGBColorSpace;
-        tex[k].anisotropy = 4;
-    }
-    const mat2 = new THREE.MeshStandardMaterial({ map: tex.dormido, transparent: true, alphaTest: 0.35, roughness: 1, metalness: 0, side: THREE.DoubleSide, emissive: 0xffffff, emissiveMap: tex.dormido, emissiveIntensity: 0.18 });
-    const geo = new THREE.PlaneGeometry(1, 1);
-    geo.translate(0, 0.5, 0);
-    const body = new THREE.Mesh(geo, mat2);
-    body.castShadow = true;
-    const g = new THREE.Group();
-    g.add(body);
-    // cartón en el piso y una caja enfrente (donde se acaba la foto), con un vasito para las monedas
-    const card = new THREE.Mesh(UNIT_BOX, mat(0xa98258, { roughness: 1 }));
-    card.scale.set(1.5, 0.03, 1.1); card.position.set(0, 0.015, 0.1);
-    card.receiveShadow = true;
-    g.add(card);
-    const boxM = mat(0xb48a5c, { roughness: 0.95 });
-    const bx = new THREE.Mesh(UNIT_BOX, boxM);
-    bx.scale.set(0.95, 0.32, 0.4); bx.position.set(0, 0.16, -0.38);
-    bx.castShadow = true;
-    g.add(bx);
-    const flap = new THREE.Mesh(UNIT_BOX, boxM);
-    flap.scale.set(0.95, 0.02, 0.3); flap.position.set(0, 0.33, -0.62); flap.rotation.x = -0.5;
-    g.add(flap);
-    const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.042, 0.13, 12, 1, true), mat(0xf2ede0, { side: THREE.DoubleSide }));
-    cup.position.set(0.5, 0.065, -0.72);
-    g.add(cup);
-    const coin = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.005, 10), mat(0xd4af37, { metalness: 0.9, roughness: 0.3 }));
-    coin.position.set(0.5, 0.03, -0.72);
-    g.add(coin);
-    scene.add(g);
-    // las "Z" de que está dormido
-    const cv = document.createElement("canvas");
-    cv.width = 128; cv.height = 128;
-    const cx = cv.getContext("2d");
-    cx.font = "bold 74px Anton, Impact, sans-serif";
-    cx.fillStyle = "#fff1de"; cx.strokeStyle = "rgba(23,10,38,.8)"; cx.lineWidth = 8;
-    cx.strokeText("z", 20, 100); cx.fillText("z", 20, 100);
-    cx.font = "bold 50px Anton, Impact, sans-serif";
-    cx.strokeText("z", 74, 56); cx.fillText("z", 74, 56);
-    const zzz = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false }));
-    zzz.scale.setScalar(0.6);
-    scene.add(zzz);
-    const icon = { x: 0, z: 0, type: "amigo" };
-    mapIcons.push(icon);
-    amigo = { g, body, tex, mat: mat2, spots, zzz, icon, slot: -1, spot: null, doneSlot: -1, state: "dormido", stateUntil: 0, aimed: false, posV: new THREE.Vector3(), ray: new THREE.Raycaster() };
-    interactables.push({
-        get pos() { return amigo.spot ? amigo.posV : v3(9999, 0, 9999); },
-        r: 7,
-        prompt: () => !amigo.aimed ? null : amigo.doneSlot === amigo.slot ? "Ya se volvió a dormir…" : (amigo.state === "dormido" ? "E: despertarlo" : "E: hablarle"),
-        use: () => { if (amigo.aimed && amigo.doneSlot !== amigo.slot) openAmigoTalk(); }
-    });
-}
-function amigoSetState(k) {
-    const A = amigo;
-    A.state = k;
-    const t = A.tex[k];
-    A.mat.map = t; A.mat.emissiveMap = t; A.mat.needsUpdate = true;
-    const asp = (t.userData && t.userData.aspect) || 0.6;
-    A.h0 = k === "dormido" ? 1.5 : 1.62;
-    A.body.scale.set(A.h0 * asp, A.h0, 1);
-}
-
-function updateAmigo(dt) {
-    const A = amigo;
-    if (!A) return;
-    const slot = Math.floor(netNow() / AMIGO_SLOT);
-    if (slot !== A.slot) {
-        A.slot = slot;
-        const i = Math.abs(Math.imul(slot ^ 0x2f6b3a, 2654435761)) % A.spots.length;
-        A.spot = A.spots[i];
-        A.posV.set(A.spot.x, 0, A.spot.z);
-        A.icon.x = A.spot.x; A.icon.z = A.spot.z;
-        amigoSetState("dormido");
-    }
-    if (A.stateUntil && elapsed > A.stateUntil && !amigoTalk) { A.stateUntil = 0; amigoSetState("dormido"); }
-    if (!A.h0) amigoSetState(A.state);
-    const S = A.spot, cp = camera.position;
-    const d = Math.hypot(cp.x - S.x, cp.z - S.z);
-    A.g.visible = d < 170;
-    A.zzz.visible = false;
-    A.aimed = false;
-    if (!A.g.visible) return;
-    A.g.position.set(S.x, 0, S.z);
-    A.g.rotation.y = S.yaw;
-    // la foto siempre mira hacia ti (solo gira de lado)
-    A.body.rotation.y = Math.atan2(cp.x - S.x, cp.z - S.z) - S.yaw;
-    A.body.position.set(0, 0.02, 0.05);
-    // respira cuando duerme; brinquito cuando le hablas
-    const sleeping = A.state === "dormido";
-    const bob = sleeping ? 1 + Math.sin(elapsed * 1.7) * 0.012 : 1 + Math.max(0, Math.sin(elapsed * 9)) * 0.015;
-    A.body.scale.y = A.h0 * bob;
-    A.body.rotation.z = sleeping ? 0.06 : 0;
-    if (sleeping && A.doneSlot !== A.slot || (sleeping && !amigoTalk)) {
-        A.zzz.visible = true;
-        const k = (elapsed * 0.6) % 1;
-        A.zzz.position.set(S.x + Math.sin(S.yaw) * -0.15, A.h0 + 0.15 + k * 0.5, S.z + Math.cos(S.yaw) * -0.15);
-        A.zzz.material.opacity = Math.sin(k * Math.PI);
-    }
-    // ¿lo estás mirando? (la mira tiene que estar sobre él)
-    if (d < 7 && !vehicle && !uiOpen) {
-        camera.getWorldDirection(_aim);
-        A.ray.set(cp, _aim);
-        A.ray.far = 8;
-        A.body.updateMatrixWorld(true);
-        A.aimed = A.ray.intersectObject(A.body, false).length > 0;
-    }
-}
-
-function openAmigoTalk() {
-    amigoTalk = { stage: "ask" };
-    amigoSetState("despierto");
-    openPanel(renderAmigoTalk);
-    tone(520, 0.08, 0.05, "sine"); tone(390, 0.12, 0.05, "sine", 0.1);
-}
-function amigoAnswer(give) {
-    if (!amigoTalk || amigoTalk.stage !== "ask") return;
-    if (give) {
-        if (cash < AMIGO_ASK) return;
-        cash -= AMIGO_ASK;
-        amigoTalk.stage = "feliz";
-        amigoSetState("feliz");
-        amigo.stateUntil = elapsed + 8;
-        cashSound();
-        setTimeout(() => {
-            cash += AMIGO_GIVE;
-            cashSound();
-            toast("💸 +" + fmt(AMIGO_GIVE) + " · Te devolvió tus Freddy coins y más, por buena persona", 4);
-            saveGame();
-        }, 900);
-    } else {
-        amigoTalk.stage = "enojado";
-        amigoSetState("enojado");
-        amigo.stateUntil = elapsed + 8;
-        tone(200, 0.25, 0.06, "sawtooth");
-    }
-    amigo.doneSlot = amigo.slot;
-    renderAmigoTalk();
-}
-function amigoKey(k) {
-    if (!amigoTalk) return false;
-    if (amigoTalk.stage === "ask" && k === "1") { amigoAnswer(true); return true; }
-    if (amigoTalk.stage === "ask" && k === "2") { amigoAnswer(false); return true; }
-    if (k === "escape" || (amigoTalk.stage !== "ask" && (k === "e" || k === "enter" || k === " "))) { closePanel(); return true; }
-    return false;
-}
-// lo que dice y tus opciones (abajo, para que lo sigas viendo a él)
-function renderAmigoTalk() {
-    if (!amigoTalk) return;
-    const p = hud.panel, T = amigoTalk;
-    p.innerHTML = "";
-    p.style.width = "min(460px,92vw)";
-    p.style.top = "auto"; p.style.bottom = "4%"; p.style.transform = "translateX(-50%)";
-    const say = (t) => el("div", "background:#fff1de;color:#170a26;padding:13px 16px;border-radius:16px 16px 16px 4px;font-size:17px;font-weight:600;line-height:1.4;margin-bottom:12px;", p, t);
-    if (T.stage === "ask") {
-        say("Ey… ¿me regalas unas Freddy coins? Ando bien bajo de lana. 🥺");
-        const r = el("div", "display:flex;gap:8px;flex-wrap:wrap;", p);
-        panelButton(r, "1 · Darle " + fmt(AMIGO_ASK), cash >= AMIGO_ASK, () => amigoAnswer(true), "#35e0d0").style.flex = "1";
-        panelButton(r, "2 · Rechazar", true, () => amigoAnswer(false), "#ff5c8a").style.flex = "1";
-        if (cash < AMIGO_ASK) el("div", "font-size:12px;opacity:.65;margin-top:6px;", p, "No te alcanza: traes " + fmt(cash) + " en efectivo.");
-    } else if (T.stage === "feliz") {
-        say("¡Gracias, eres buena persona! Toma, te lo regreso con intereses. 😄");
-        const r = el("div", "display:flex;align-items:center;gap:12px;", p);
-        el("div", "font-family:Anton,Impact,sans-serif;font-size:30px;color:#3dffb0;flex:1;", r, "+" + fmt(AMIGO_GIVE));
-        panelButton(r, "Seguir (E)", true, () => closePanel());
-    } else {
-        say("Órale… qué codo. Ya ni modo. 😒");
-        panelButton(p, "Seguir (E)", true, () => closePanel());
-    }
-}
-
-// =====================================================================
 // EL COBRADOR (secreto): si matas a 60 personas aparece una advertencia,
 // todo se pone rojo y un ser te persigue a ti y a todos los de la sala.
 // Aunque huyas en auto, termina alcanzándote.
@@ -14139,10 +16793,38 @@ function buildCobrador() {
         l.add(part(UNIT_CYL, black, 0, -0.65, 0, 0.07, 1.3, 0.07));
         legs.push(l);
     }
+    // costillas marcadas, columna jorobada y un par de brazos extra en la espalda
+    const bone = new THREE.MeshStandardMaterial({ color: 0x2a2224, roughness: 0.7 });
+    for (let i = 0; i < 6; i++) {
+        const rib = new THREE.Mesh(new THREE.TorusGeometry(0.27 - i * 0.012, 0.018, 5, 14, Math.PI * 1.1), bone);
+        rib.position.set(0, 2.55 - i * 0.14, -0.02); rib.rotation.set(Math.PI / 2, 0, Math.PI * 0.95); rib.scale.set(1, 0.8, 1);
+        body.add(rib);
+    }
+    for (let i = 0; i < 7; i++) body.add(part(UNIT_SPH, bone, 0, 1.6 + i * 0.21, 0.24 + Math.sin(i / 6 * Math.PI) * 0.09, 0.06, 0.06, 0.06));
+    const back = [];
+    for (const sx of [-1, 1]) {
+        const sh = new THREE.Group();
+        sh.position.set(sx * 0.25, 2.6, 0.2);
+        sh.rotation.set(-0.6, 0, sx * 0.9);
+        body.add(sh);
+        sh.add(part(UNIT_CYL, black, 0, -0.55, 0, 0.04, 1.1, 0.04));
+        const fo = new THREE.Group(); fo.position.set(0, -1.1, 0); sh.add(fo);
+        fo.add(part(UNIT_CYL, black, 0, -0.45, 0, 0.035, 0.9, 0.035));
+        for (let f = 0; f < 3; f++) fo.add(part(new THREE.ConeGeometry(0.02, 0.3, 4), black, (f - 1) * 0.04, -1.0, 0, 1, 1, 1, Math.PI, (f - 1) * 0.2));
+        back.push({ sh, fo, sx });
+    }
+    // cuello que se estira
+    const neck = part(UNIT_CYL, black, 0, 3.05, 0.02, 0.06, 0.45, 0.06);
+    body.add(neck);
+    // brillo rojo en las cuencas (detrás de la cara, se asoma por las orillas)
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: radialTexture([[0, "rgba(255,255,255,1)"], [0.4, "rgba(255,255,255,.35)"], [1, "rgba(255,255,255,0)"]]), color: 0xff1010, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glow.scale.set(1.6, 1.6, 1);
+    glow.position.set(0, 0.02, -0.2);
+    head.add(glow);
     const light = new THREE.PointLight(0xff1010, 0, 9, 2);
     light.position.set(0, 3.2, -0.6);
     g.add(light);
-    return { g, body, head, arms, legs, light, face };
+    return { g, body, head, arms, legs, light, face, back, neck, glow };
 }
 
 // el susto de cuando te alcanza (dibujado por código)
@@ -14244,6 +16926,7 @@ function endHorror() {
     setTimeout(() => H.red.remove(), 2100);
     scene.remove(H.M.g);
     if (hud.scare) hud.scare.style.display = "none";
+    if (H.fx) { H.fx.st.remove(); H.fx.fl.remove(); }
     killCount = 0;
     horrorWarned = false;
 }
@@ -14290,6 +16973,7 @@ function updateHorror(dt) {
     M.body.children.forEach((c) => { if (c.userData.a !== undefined) c.rotation.x = Math.sin(H.t * 4 + c.userData.a * 3) * 0.25; });
     M.g.visible = !(Math.random() < 0.04);
     M.light.intensity = 6 + Math.random() * 6;
+    horrorExtras(H, dt, d, dx, dz, T);
     // mata a la gente que se le cruza
     for (const n of npcs) {
         if (!n.alive || n.puppet) continue;
@@ -14345,6 +17029,8 @@ function updateHorror(dt) {
         M.g.position.set(H.x, P.y - 1.2 + Math.min(0.6, g * 0.4), H.z);
         M.g.rotation.y = Math.atan2(P.x - H.x, P.z - H.z) + Math.PI;
         M.body.rotation.x = -0.18;
+        M.body.position.y = 0;
+        M.head.rotation.set(0, 0, 0);
         M.g.visible = true;
         M.arms.forEach((a, i) => { a.sh.rotation.x = -0.9 + Math.sin(g * 30 + i) * 0.05; a.sh.rotation.z = a.sx * 1.05; a.fo.rotation.x = -1.1; });
         // te voltea la cabeza hacia su cara
@@ -14375,6 +17061,87 @@ function updateHorror(dt) {
         }
     }
 }
+// lo que lo hace más aterrador: se arrastra en cuatro patas, se aparece detrás de ti,
+// apaga las luces, susurra, deja humo negro y a ratos ves su cara en la pantalla
+function horrorExtras(H, dt, d, dx, dz, T) {
+    const M = H.M;
+    if (!H.fx) {
+        const st = el("canvas", "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4;opacity:0;mix-blend-mode:screen;", hud.root);
+        st.width = 160; st.height = 90;
+        const fl = el("div", "position:absolute;inset:0;pointer-events:none;z-index:4;opacity:0;background:url(personajes/cobrador_cara.png) center/auto 95% no-repeat;filter:contrast(1.6) brightness(.8);", hud.root);
+        H.fx = { st, sx: st.getContext("2d"), fl, tpT: rnd(7, 11), whisperT: 2, laughT: rnd(8, 14), smokeT: 0, crawl: 0, flashT: 0 };
+    }
+    const F = H.fx;
+    // estática que crece mientras se acerca
+    const near = THREE.MathUtils.clamp(1 - d / 55, 0, 1);
+    F.st.style.opacity = (near * 0.32 + (Math.random() < 0.05 ? 0.2 : 0)).toFixed(3);
+    if (near > 0.02) {
+        const img = F.sx.createImageData(160, 90);
+        for (let i = 0; i < img.data.length; i += 4) { const v = Math.random() * 255; img.data[i] = v; img.data[i + 1] = v * 0.4; img.data[i + 2] = v * 0.4; img.data[i + 3] = 255; }
+        F.sx.putImageData(img, 0, 0);
+    }
+    // su cara aparece un instante en la pantalla
+    F.flashT -= dt;
+    if (F.flashT <= 0 && d < 35 && Math.random() < dt * 0.35) { F.flashT = 0.07; F.fl.style.opacity = 0.55; if (actx) noiseHit(actx.currentTime, 0.15, 0.4, "highpass", 2500); }
+    else if (F.flashT <= 0) F.fl.style.opacity = 0;
+    // en cuatro patas cuando está cerca: más rápido y más feo
+    F.crawl += ((d < 28 && !H.caught ? 1 : 0) - F.crawl) * Math.min(1, dt * 3);
+    M.body.rotation.x = -F.crawl * 1.05;
+    M.body.position.y = -F.crawl * 1.15;
+    const ph = H.t * (F.crawl > 0.5 ? 14 : 6);
+    if (F.crawl > 0.3) {
+        M.arms.forEach((a, i) => { a.sh.rotation.x = -1.4 + Math.sin(ph + i * Math.PI) * 0.7; a.fo.rotation.x = 0.6; });
+        M.legs.forEach((l, i) => { l.rotation.x = 0.9 + Math.sin(ph + i * Math.PI + 1) * 0.6; });
+        M.head.rotation.x = 1.0;
+    }
+    M.back.forEach((a, i) => { a.sh.rotation.x = -0.6 + Math.sin(H.t * 7 + i * 2) * 0.5; a.fo.rotation.x = -0.8 + Math.sin(H.t * 9 + i) * 0.4; });
+    M.neck.scale.y = 0.45 * (1 + Math.max(0, Math.sin(H.t * 0.7)) * 0.9);
+    M.head.position.y = 3.25 + (M.neck.scale.y - 0.45) * 0.5;
+    if (Math.random() < 0.03) M.head.rotation.y = rnd(-1.4, 1.4); else M.head.rotation.y *= 0.85;
+    M.glow.material.opacity = 0.35 + Math.random() * 0.35;
+    // humo negro detrás
+    F.smokeT -= dt;
+    if (F.smokeT <= 0) { F.smokeT = 0.12; smokePuff(v3(M.g.position.x + rnd(-0.4, 0.4), 1.2 + Math.random() * 1.6, M.g.position.z + rnd(-0.4, 0.4)), 0x0a0508, 1.4, 1.6, 0.4); }
+    // las luces parpadean cuando está cerca
+    if (d < 40) renderer.toneMappingExposure *= (Math.random() < 0.08 ? 0.35 : 1);
+    // si no lo estás viendo, de pronto aparece detrás de ti
+    F.tpT -= dt;
+    const fwx = -Math.sin(viewYaw), fwz = -Math.cos(viewYaw);
+    const looking = (-dx * fwx + -dz * fwz) / (d || 1) > 0.3;
+    if (F.tpT <= 0 && !looking && d > 22 && !H.caught) {
+        F.tpT = rnd(9, 15);
+        H.x = T.x - fwx * 13; H.z = T.z - fwz * 13;
+        if (actx) { thump(actx.currentTime, 50, 20, 0.5, 0.9); noiseHit(actx.currentTime, 0.6, 0.35, "lowpass", 300); }
+        toast("…está detrás de ti", 1.8);
+    } else if (F.tpT <= 0) F.tpT = 2;
+    // susurros y risa
+    if (actx) {
+        F.whisperT -= dt;
+        if (F.whisperT <= 0) {
+            F.whisperT = rnd(1.4, 3.5);
+            const t0 = actx.currentTime, n = 3 + Math.floor(Math.random() * 4);
+            for (let i = 0; i < n; i++) noiseHit(t0 + i * rnd(0.09, 0.16), rnd(0.06, 0.14), 0.05 + near * 0.12, "bandpass", rnd(1800, 4200), 9);
+        }
+        F.laughT -= dt;
+        if (F.laughT <= 0 && d < 60) {
+            F.laughT = rnd(9, 16);
+            const t0 = actx.currentTime;
+            for (let i = 0; i < 6; i++) {
+                const o = actx.createOscillator(), g = actx.createGain();
+                o.type = "sawtooth"; o.frequency.setValueAtTime(260 - i * 18, t0 + i * 0.17); o.frequency.exponentialRampToValueAtTime(120 - i * 8, t0 + i * 0.17 + 0.14);
+                g.gain.setValueAtTime(0, t0 + i * 0.17); g.gain.linearRampToValueAtTime(0.09, t0 + i * 0.17 + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.17 + 0.16);
+                o.connect(g); g.connect(aOut()); o.start(t0 + i * 0.17); o.stop(t0 + i * 0.17 + 0.18);
+            }
+        }
+    }
+    // la gente grita y corre al verlo
+    for (const n of npcs) {
+        if (!n.alive || n.kind !== "civilian" || n.fleeT > 0) continue;
+        const p = n.group.position;
+        if (Math.abs(p.x - H.x) < 30 && Math.abs(p.z - H.z) < 30) { panicNpc(n, 10); if (Math.random() < 0.15 && actx) tone(rnd(700, 1100), 0.35, 0.03, "sawtooth"); }
+    }
+}
+
 // su grito: voz rasposa que sube y tiembla
 function horrorScream() {
     if (!actx) return;
@@ -15163,7 +17930,7 @@ function createHud() {
     hud.hackInfo = el("div", "margin-top:10px;", hud.hack);
     hud.board = el("div", "position:absolute;left:50%;top:12%;transform:translateX(-50%);width:min(520px,92vw);background:rgba(15,17,22,.92);border:2px solid #8ecbff;border-radius:12px;padding:14px;display:none;", root);
     hud.help = el("div", "position:absolute;left:14px;top:12px;font-size:12px;line-height:1.6;opacity:.85;text-shadow:0 1px 3px #000;white-space:pre-line;transition:opacity 1s;", root,
-        "WASD mover · Shift correr · Espacio saltar · Clic disparar (sin arma: golpear) · Clic der. apuntar · 1-6 armas · Q guardar · R recargar\nH curar · E usar · F auto · V cámara del auto · M mapa · P teléfono · Tab banda · G gráficos · Y silenciador");
+        "WASD mover · Shift correr · Espacio saltar · C agacharte · Clic disparar (sin arma: golpear) · Clic der. apuntar · 1-6 armas · 7 arma blanca · Q guardar · R recargar\nH curar · E usar · X patear puerta · F auto · V cámara del auto · M mapa (clic para marcar ruta) · P teléfono · Tab banda · G gráficos · Y silenciador");
 
     // radar
     hud.radar = el("canvas", "position:absolute;left:22px;bottom:52px;width:200px;height:200px;border-radius:50%;box-shadow:0 0 0 3px rgba(23,10,38,.85),0 0 0 4px rgba(255,241,222,.25),0 8px 22px rgba(0,0,0,.45);", root);
@@ -15211,9 +17978,11 @@ function createHud() {
 
     // mapa grande (tecla M)
     hud.mapWrap = el("div", "position:absolute;inset:0;background:rgba(0,0,0,.82);display:none;align-items:center;justify-content:center;gap:24px;", root);
-    hud.map = el("canvas", "border:3px solid #fff;border-radius:8px;", hud.mapWrap);
+    hud.map = el("canvas", "border:3px solid #fff;border-radius:8px;cursor:crosshair;", hud.mapWrap);
+    hud.map.addEventListener("click", mapClick);
     const legend = el("div", "background:rgba(20,22,28,.95);padding:16px 18px;border-radius:10px;font-size:15px;line-height:2;min-width:190px;", hud.mapWrap);
     el("div", "font-size:20px;font-weight:bold;margin-bottom:6px;", legend, "MAPA (M para cerrar)");
+    el("div", "font-size:13px;color:#d9a8ff;margin-bottom:6px;line-height:1.35;max-width:220px;", legend, "Haz clic en el mapa para marcar a dónde ir: el GPS te marca la ruta en morado. Clic otra vez en la marca para quitarla.");
     for (const type in ICON_STYLE) {
         const row = el("div", "display:flex;align-items:center;gap:10px;", legend);
         el("span", "display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;font-size:11px;font-weight:bold;border:2px solid #fff;background:" + ICON_STYLE[type][1] + ";", row, ICON_STYLE[type][0]);
@@ -15321,6 +18090,7 @@ function updateHud(dt) {
         wn = "Pasajero de " + ride.name;
         if (equipped) { big = String(inv.mag[equipped]); small = "/ " + inv.reserve[equipped]; bar = inv.mag[equipped] / WEAPONS[equipped].mag; }
     } else if (equipped === "grenade") { wn = "Granada"; big = String(inv.grenades); small = ""; }
+    else if (meleeEq && !equipped) wn = MELEE[meleeEq].name + (crouched ? " · agachado" : "");
     else if (equipped) {
         const w = WEAPONS[equipped];
         wn = w.name + (silenced() ? " · silenciada" : "") + (reloading ? " · recargando" : "");
@@ -15328,6 +18098,7 @@ function updateHud(dt) {
         bar = inv.mag[equipped] / w.mag;
         if (inv.mag[equipped] <= Math.max(2, w.mag * 0.2)) barCol = "#ff5c8a";
     }
+    if (crouched && !equipped && !meleeEq && !vehicle && !ride) wn = "Agachado (C para pararte)";
     setText(hud.wname, wn);
     setText(hud.ammoBig, big);
     setText(hud.ammoSmall, small);
@@ -15407,6 +18178,26 @@ function buildMapCanvas() {
         g.fillRect(0, X(r - 7), N, 14 * MAP_S);
         g.fillRect(X(r - 7), 0, 14 * MAP_S, N);
     }
+    // calles de tierra (barrio)
+    g.fillStyle = "#7a6248";
+    const D0 = X(-DIRT_FROM), D1 = X(DIRT_FROM);
+    for (const r of ROADS) {
+        if (Math.abs(r) >= 480) { g.fillRect(0, X(r - 7), N, 14 * MAP_S); g.fillRect(X(r - 7), 0, 14 * MAP_S, N); continue; }
+        g.fillRect(0, X(r - 7), D0, 14 * MAP_S); g.fillRect(D1, X(r - 7), N - D1, 14 * MAP_S);
+        g.fillRect(X(r - 7), 0, 14 * MAP_S, D0); g.fillRect(X(r - 7), D1, 14 * MAP_S, N - D1);
+    }
+    // calles de los fraccionamientos
+    for (const F of FRACCS) {
+        g.fillStyle = F.dirt ? "#7a6248" : "#5b5650";
+        if (F.axis === "x") g.fillRect(X(F.bx - 33), X(F.bz - 3.5), 66 * MAP_S, 7 * MAP_S);
+        else g.fillRect(X(F.bx - 3.5), X(F.bz - 33), 7 * MAP_S, 66 * MAP_S);
+    }
+    // glorietas
+    for (const [x, z] of ROUNDABOUTS) {
+        g.fillStyle = "#5f9a4a";
+        g.beginPath(); g.arc(X(x), X(z), RB_R * MAP_S, 0, Math.PI * 2); g.fill();
+        g.strokeStyle = "#d9d6cf"; g.lineWidth = 1.5; g.stroke();
+    }
     for (const f of footprints) {
         if (!f.color) continue;
         g.fillStyle = f.color;
@@ -15469,6 +18260,7 @@ function drawRadar() {
         const rx = (x - px) * scale, rz = (z - pz) * scale;
         return [R + rx * cs - rz * sn, R + rx * sn + rz * cs];
     };
+    drawRoute(g, toRadar, 4);
     // búsqueda: círculo donde la policía cree que estás
     if (wanted > 0 && copsActive && elapsed - lastSeenAt > 2.5) {
         const [lx, ly] = toRadar(lastKnown.x, lastKnown.z);
@@ -15573,6 +18365,7 @@ function drawBigMap() {
     const k = S / (CITY_HALF * 2);
     const X = (v) => (v + CITY_HALF) * k;
     g.drawImage(mapCanvas, 0, 0, S, S);
+    drawRoute(g, (x, z) => [X(x), X(z)], 5);
     for (const ic of mapIcons) { const [lb, cl] = iconLook(ic); drawIcon(g, X(ic.x), X(ic.z), ic.type, Math.max(9, S / 90), iconDim(ic), lb, cl); }
     for (const r of remotes.values()) { g.fillStyle = "#3bd5ff"; g.beginPath(); g.arc(X(r.x), X(r.z), 5, 0, Math.PI * 2); g.fill(); g.fillStyle = "#fff"; g.font = "bold 12px Arial"; g.fillText(r.name || "", X(r.x), X(r.z) - 10); }
     const tgt = (mission && mission.target) || waypoint;
@@ -15611,6 +18404,7 @@ function drawBigMap() {
 function toggleMap() {
     mapOpen = !mapOpen;
     hud.mapWrap.style.display = mapOpen ? "flex" : "none";
+    if (hud.gps) hud.gps.style.display = mapOpen || !gpsTarget() ? "none" : "block";
     if (mapOpen) {
         mouseDown = false;
         zooming = false;
@@ -15621,6 +18415,12 @@ function toggleMap() {
 
 // ---------- ARMERÍA ----------
 const SHOP_ITEMS = [
+    { name: "Bate de béisbol", desc: "Arma blanca (tecla 7). Por la espalda noquea de un golpe sin hacer ruido.", price: MELEE.bat.price,
+      state: () => inv.melee.bat ? "Ya lo tienes (tecla 7)" : null, buy: () => { inv.melee.bat = true; } },
+    { name: "Cuchillo", desc: "Rápido y silencioso (tecla 7). Por la espalda elimina sin que nadie oiga.", price: MELEE.knife.price,
+      state: () => inv.melee.knife ? "Ya lo tienes (tecla 7)" : null, buy: () => { inv.melee.knife = true; } },
+    { name: "Machete", desc: "Pesado (tecla 7). Corta cabezas, brazos y piernas.", price: MELEE.machete.price,
+      state: () => inv.melee.machete ? "Ya lo tienes (tecla 7)" : null, buy: () => { inv.melee.machete = true; } },
     { name: "Silenciador para pistola", desc: "Los balazos casi no se oyen: la gente de lejos no se entera y no hace saltar alarmas. Ponlo o quítalo con Y.", price: 1800,
       state: () => inv.silencer ? "Ya lo tienes (Y para ponerlo/quitarlo)" : null,
       buy: () => { inv.silencer = true; inv.silOn = true; refreshSilencer(); } },
@@ -15742,8 +18542,8 @@ const openAtm = () => openPanel(renderAtm);
 function closePanel() {
     uiOpen = false;
     closePhone();
-    if (safePad || amigoTalk) {
-        safePad = null; amigoTalk = null;
+    if (safePad) {
+        safePad = null;
         Object.assign(hud.panel.style, { width: "min(600px,94vw)", top: "50%", bottom: "auto", transform: "translate(-50%,-50%)" });
     }
     hud.panel.style.display = "none";
@@ -15833,7 +18633,8 @@ function movePlayer(delta) {
     playerMoving = direction.lengthSq() > 0;
     if (playerMoving) {
         direction.normalize();
-        const speed = keys["shift"] ? runSpeed : walkSpeed;
+        if (keys["shift"] && crouched) crouched = false;
+        const speed = crouched ? 2.6 : (keys["shift"] ? runSpeed : walkSpeed);
         const newX = pos.x + direction.x * speed * delta;
         const newZ = pos.z + direction.z * speed * delta;
         if (!collides(newX, pos.z, pos.y)) pos.x = newX;
@@ -15866,11 +18667,13 @@ function movePlayer(delta) {
 }
 
 function updateCamera(dt) {
+    if (cine) return;
     let camPitch = pitch;
     const cc = inCar();
     if (cc) camPitch = updateCarCamera(cc, dt);
     else {
-        camera.position.set(player.position.x, player.position.y + 1.95, player.position.z);
+        crouchK += ((crouched ? 1 : 0) - crouchK) * Math.min(1, dt * 9);
+        camera.position.set(player.position.x, player.position.y + 1.95 - 0.72 * crouchK, player.position.z);
         viewYaw = yaw;
     }
     if (shake > 0) {
@@ -15934,7 +18737,6 @@ async function startGame(mode, code) {
     createCity();
     worldBuilding = false;
     registerSyncObjects();
-    createAmigo();
     applyShadows(scene);
     mapCanvas = buildMapCanvas();
     buildViewModels();
@@ -16520,11 +19322,14 @@ function animate() {
     updateShops(dt);
     updateBomb(dt);
     updateNpcs(dt);
+    separateNpcs(dt);
     updateTraffic(dt);
     for (const c of policeCars.slice()) updatePoliceCar(c, dt);
     updateWanted(dt);
     updateGrenades(dt);
     updateEffects(dt);
+    updateGore(dt);
+    updateAgencies(dt);
     maintainPedestrians(dt);
     updateHeli(dt);
     updateCarDamage(dt);
@@ -16536,9 +19341,12 @@ function animate() {
     if (saveT <= 0) { saveT = 15; saveGame(); }
     if (mapOpen) drawBigMap();
     updateInteraction();
+    updateCinematic(dt);
     updateCamera(dt);
     updateViewModel(dt);
     updateHud(dt);
+    updateGps(dt);
+    updateBH(dt);
     drawRadar();
     cullT -= dt;
     if (cullT <= 0) {
@@ -16556,7 +19364,6 @@ function animate() {
     }
 
     updateHouses(dt);
-    updateAmigo(dt);
     updateHorror(dt);
     updateBuyers(dt);
     updateSelfAvatar(dt);
@@ -16566,7 +19373,7 @@ function animate() {
 }
 
 function renderFrame() {
-    const vm = !!(vmScene && (equipped || (fists && fists.visible)) && !vehicle && !dead);
+    const vm = !!(vmScene && (equipped || (fists && fists.visible) || (meleeVM && meleeVM.visible) || (handVM && handVM.visible)) && !vehicle && !dead && !cine);
     if (post && quality >= 1) { renderWithPost(vm); return; }
     renderer.setRenderTarget(null);
     renderer.clear();
@@ -16582,6 +19389,8 @@ function renderFrame() {
 // =====================================================================
 function onKeyPress(k) {
     if (!gameStarted) return;
+    if (cine) { if (k === " " || k === "enter") endCinematic(true); return; }
+    if (k === "j" && BH && BH.leader && BH.phase === "inside" && bankVault.piles.filter((p) => p.taken).length >= 2) { BH.askedEscape = false; bhAskEscape(); return; }
     if (limbo) { limboKey(k); return; }
     if (hackGame) { if (k === " ") hackPress(); return; }
     if (k === "p" && !mapOpen && !dead) {
@@ -16590,7 +19399,6 @@ function onKeyPress(k) {
     }
     if (phoneOpen && phoneKey(k)) return;
     if (safePad && safePadKey(k)) return;
-    if (amigoTalk && amigoKey(k)) return;
     if (k === "b" && bankVault && !bankVault.open && !bankVault.bomb && !bankVault.drill && inv.bombs > 0 && Math.hypot(player.position.x + 40, player.position.z + 45.2) < 3 && player.position.y < -3) { plantBomb(); return; }
     if (k === "tab") { showBoard(true); return; }
     if (k === "m" && !uiOpen && !dead) { toggleMap(); return; }
@@ -16617,6 +19425,9 @@ function onKeyPress(k) {
         return;
     }
     if (SLOT_KEYS[k]) equipSlot(SLOT_KEYS[k]);
+    else if (k === "7") cycleMelee();
+    else if (k === "c") toggleCrouch();
+    else if (k === "x") kickDoor();
     else if (k === "q") holster();
     else if (k === "r") startReload();
     else if (k === "h") healPlayer();
@@ -16690,7 +19501,7 @@ window.addEventListener("mousedown", (event) => {
     if (event.button === 0) {
         if (inCar() && !equipped) return;
         mouseDown = true;
-        if (!equipped) tryPunch();
+        if (!equipped) { if (meleeEq && !inCar()) swingMelee(); else tryPunch(); }
         else if (equipped === "grenade") throwGrenade(); else tryShoot();
     } else if (event.button === 2) {
         zooming = true;
