@@ -2568,6 +2568,17 @@ const mixReady = (async () => {
         const X = {}, q = new THREE.Quaternion();
         for (const key in J.clips) {
             const c = J.clips[key], nF = c.p.length / 3;
+            // saltos: sin avanzar el cuerpo (de eso se encarga el juego) y con sus tiempos de despegue y caída
+            let jT = null;
+            if (/jump|jback/.test(key)) {
+                const P0 = c.p, x0 = P0[0], z0 = P0[2], x1 = P0[nF * 3 - 3], z1 = P0[nF * 3 - 1], y0 = P0[1];
+                let top = 0;
+                for (let i = 0; i < nF; i++) { const u = i / (nF - 1); P0[i * 3] -= x0 + (x1 - x0) * u; P0[i * 3 + 2] -= z0 + (z1 - z0) * u; if (P0[i * 3 + 1] > P0[top * 3 + 1]) top = i; }
+                let up = 0, land = nF - 1;
+                for (let i = 0; i <= top; i++) if (P0[i * 3 + 1] < y0 + 0.03) up = i;
+                for (let i = nF - 1; i > top; i--) if (P0[i * 3 + 1] > y0 + 0.04) { land = i + 1; break; }
+                jT = { up: up / c.fps, top: top / c.fps, land: Math.min(c.dur, land / c.fps) };
+            }
             const times = new Float32Array(nF);
             for (let i = 0; i < nF; i++) times[i] = Math.min(c.dur, i / c.fps);
             const vals = {};
@@ -2587,7 +2598,14 @@ const mixReady = (async () => {
             const clip = { dur: c.dur, q: {}, p: null, sq: {}, sp: null };
             for (const name of HUMAN_BONES) clip.q[name] = new THREE.QuaternionLinearInterpolant(times, vals[name], 4, new Float32Array(4));
             clip.p = new THREE.LinearInterpolant(times, new Float32Array(c.p), 3, new Float32Array(3));
+            if (jT) Object.assign(clip, jT);
             clips[key] = clip;
+        }
+        // brazos con el rifle al pecho (del principio de "Rifle Run To Dying") para los policías que corren
+        if (clips.d_run) {
+            const sq = {};
+            for (const name of ["shL", "upL", "foL", "haL", "shR", "upR", "foR", "haR"]) sq[name] = new THREE.Quaternion().fromArray(clips.d_run.q[name].evaluate(5 / 24));
+            clips.rhold = { sq };
         }
         MIX = clips;
         // caminar y correr de Mixamo para todos
@@ -2597,7 +2615,7 @@ const mixReady = (async () => {
     }
 })();
 // qué muerte de Mixamo va con cada forma de morir
-const MIX_DEATH = { head: "d_flyback", headR: "d_dying2", running: "d_run", frontBack: "d_flyback", frontKnees: "d_dying", back: "d_back", collapse: "d_dying2", collapseR: "d_dying" };
+const MIX_DEATH = { head: "d_dying2", headR: "d_dying", running: "d_run", frontBack: "d_dying", frontKnees: "d_dying2", back: "d_back", collapse: "d_dying2", collapseR: "d_dying", flyback: "d_flyback" };
 
 // Qué piezas lleva cada atuendo: [pieza, color, material]
 function kitRecipe(o) {
@@ -2806,7 +2824,7 @@ function poseKit(h, s) {
     // agachado y caminando: animación de caminar agachado (de Mixamo)
     const crIn = s.crouch || 0;
     const cw = MIX && crIn > 0.5 && m > 0.05 ? MIX : null;
-    const WC = cw ? cw.cwalk : C.walk, RC = cw ? cw.crun : C.run;
+    const WC = cw ? cw.cwalk : C.walk, RC = cw ? cw.cwalk : C.run;
     for (const name of HUMAN_BONES) {
         const q = B[name].quaternion;
         if (!kitQ(C.idle, name, ti, q)) q.identity();
@@ -2840,6 +2858,7 @@ function poseKit(h, s) {
     B.hips.position.copy(_kv);
     if (h.hipOff) B.hips.position.add(h.hipOff);
     // brazos: apuntar, teléfono, manos arriba
+    if (s.rifle && MIX && MIX.rhold) kitOverride(MIX.rhold, B, s.rifle);
     kitOverride(s.twoHand ? C.aim_rifle : C.aim_pistol, B, s.aim || 0);
     kitOverride(C.phone, B, s.call || 0);
     kitOverride(C.hands_up, B, s.up || 0);
@@ -8780,7 +8799,7 @@ function spawnChatGroup() {
             const n = createNpc({ kind: "civilian", x, z });
             n.axis = axis; n.dir = Math.random() < 0.5 ? 1 : -1; n.speed = rnd(1.6, 2.6);
             n.group.rotation.y = yawTo(cx - x, cz - z);
-            n.chat = { until, cx, cz };
+            n.chat = { until, cx, cz }; n.backer = false;
             n.act = { type: "talk", t: rnd(0, 3), dur: 1e9 };
             n.phase0 = rnd(0, 20);
         }
@@ -9179,7 +9198,7 @@ function startDeath(n, type) {
     let mk = MIX_DEATH[type];
     if (n.crouch > 0.5 && type !== "running") mk = "d_crouch";
     else if (type === "running" && !n.run && n.fleeT <= 0) mk = "d_walk";
-    if (MIX && mk && MIX[mk] && n.h && n.h.kit) n.death.mix = MIX[mk];
+    if (MIX && mk && MIX[mk] && n.h && n.h.kit && LAW[n.kind]) n.death.mix = MIX[mk];   // solo los policías
 }
 const _dpose = {};
 function updateDeath(n, dt) {
@@ -9414,7 +9433,7 @@ function lawShoot(n, dist, fromPos) {
     const acc = { guard: 0.6, police: 0.52, swat: 0.64, fbi: 0.7, thug: 0.45, heli: 0.38 }[n.kind] || 0.5;
     const dmg = { guard: 8, police: 7, swat: 9, fbi: 9, thug: 8, heli: 12 }[n.kind] || 7;
     const from = v3(p.x, p.y + (fromPos ? 0 : 1.5), p.z);
-    const to = camera.position.clone();
+    const to = eyePos(v3());
     let chance = THREE.MathUtils.clamp(acc - dist * 0.011, 0.08, 0.7);
     const cc = inCar();
     if (cc) chance *= Math.abs(cc.speed || 0) > 8 ? 0.45 : 0.7;
@@ -9743,6 +9762,12 @@ function updateNpcs(dt) {
                 n.handsT -= dt;
                 up = 1;
                 turnTo(g, yawTo(dx, dz), k);
+                // algunos de los que iban caminando se echan para atrás despacio, sin dejar de verte
+                if (n.backer === undefined) n.backer = Math.random() < 0.5;
+                if (n.backer && dist < 16 && dist > 0.5) {
+                    const st = 1.1 * dt, ux = -dx / dist, uz = -dz / dist;
+                    if (!hitsCollider(p.x + ux * st, p.z + uz * st, p.y + 0.05, 0.35, 1.9, null)) { p.x += ux * st; p.z += uz * st; moving = true; n.backW = true; }
+                }
             } else if (n.chat && n.fleeT <= 0) {
                 // platicando: voltea al centro del grupo; a ratos escucha y a ratos habla
                 turnTo(g, yawTo(n.chat.cx - p.x, n.chat.cz - p.z), k * 0.5);
@@ -9832,14 +9857,16 @@ function updateNpcs(dt) {
         n.crouch += (n.crouchTarget - n.crouch) * Math.min(1, dt * 8);
         if (n.kind !== "civilian" && !LAW[n.kind]) n.crouchTarget = n.subdued ? 1 : 0;
         const runK = n.run || n.fleeT > 0;
-        n.phase += dt * (moving ? (runK ? 11 : 6.5) : 0);
+        n.phase += dt * (moving ? (runK ? 11 : 6.5) : 0) * (n.backW ? -0.7 : 1);   // hacia atrás: el caminar al revés
+        n.backW = false;
         if (dist < 90) {
             const lookY = (n.kind === "shop" && dist < 12 && n.handsT <= 0) ? THREE.MathUtils.clamp(wrapAngle(yawTo(dx, dz) - g.rotation.y), -0.9, 0.9) : 0;
             n.look += (lookY - n.look) * Math.min(1, dt * 4);
             poseHuman(n.h, {
                 phase: n.phase, move: n.moveAmt, run: runK, up: n.armUp, aim: n.armFwd,
                 twoHand: n.kind !== "guard" && !n.shield && n.wound !== "armL" && n.wound !== "armR", call: n.callAmt, crouch: n.crouch, look: n.look,
-                t: elapsed + i, reload: n.reloadT > 0, give: n.giveP > 0 ? n.giveP % 1 : -1
+                t: elapsed + i, reload: n.reloadT > 0, give: n.giveP > 0 ? n.giveP % 1 : -1,
+                rifle: LAW[n.kind] && !n.shield ? n.moveAmt * (runK ? 1 : 0.6) : 0
             });
             if (dist < 45 && (n.kind === "civilian" || n.kind === "shop" || n.kind === "dealer" || (n.kind === "thug" && n.calm && !n.alerted) || (n.kind === "guard" && n.act && !n.alerted))) npcExtraPose(n, dist, dx, dz);
             if (n.hitR || n.wound || n.limp > 0.05 || n.hitPush) npcHitPose(n, dt);
@@ -10994,7 +11021,7 @@ function updateWeapons(dt) {
     if (mouseDown && armedGun() && WEAPONS[equipped].auto && !uiOpen) tryShoot();
 
     const w = armedGun() ? WEAPONS[equipped] : null;
-    const targetFov = (zooming && w) ? 75 / w.zoom : 75;
+    const targetFov = (zooming && w) ? 75 / (tpVisible() ? 1 + (w.zoom - 1) * 0.45 : w.zoom) : 75;   // en tercera persona se acerca menos
     if (Math.abs(camera.fov - targetFov) > 0.05) {
         camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 12);
         camera.updateProjectionMatrix();
@@ -11052,6 +11079,7 @@ function tryShoot() {
     if (inv.mag[equipped] <= 3 && inv.mag[equipped] > 0 && w.mag > 8) tone(2600, 0.03, 0.025, "square", 0.05);
     muzzleSmoke();
     fireHitscan(w);
+    if (tpVisible() && !silenced()) npcMuzzle(selfMuzzle(v3()));
     netEmit("shot", { a: [+camera.position.x.toFixed(2), +camera.position.y.toFixed(2), +camera.position.z.toFixed(2)], b: [+lastShotEnd.x.toFixed(1), +lastShotEnd.y.toFixed(1), +lastShotEnd.z.toFixed(1)], s: silenced() ? 1 : 0, k: equipped });
     gunfire(silenced() ? 9 : 0);
 }
@@ -11081,6 +11109,7 @@ function gunPointWorld(local, out) {
         camera.getWorldDirection(_aim);
         return out.set(cc.x + _aim.x * 1.5, 1.55, cc.z + _aim.z * 1.5);
     }
+    if (tpVisible()) return selfMuzzle(out);
     const gr = viewModels[equipped];
     out.copy(local).applyEuler(gr.rotation).add(gr.position);
     out.multiplyScalar(0.95);
@@ -11126,7 +11155,8 @@ function applyNpcHit(n, I, by) {
     if (by) addWoundMark(n, I.zone, I.point);
     const dieNow = () => {
         if (local) hitMarker(true);
-        if (I.blast) { killNpc(n, local, { type: "collapse" }); blastNpc(n, I.dir, I.bp, I.bu); }
+        if (I.blast && LAW[n.kind] && I.weapon === "shotgun" && (I.zone === "torso" || I.part === 2) && MIX && MIX.d_flyback && shotFromFront(n, I.dir)) killNpc(n, local, { type: "flyback" });   // escopetazo al pecho: sale volando hacia atrás
+        else if (I.blast) { killNpc(n, local, { type: "collapse" }); blastNpc(n, I.dir, I.bp, I.bu); }
         else killNpc(n, local, { type: pickDeath(n, I.zone, I.dir) });
         goreOnDeath(n, I);
         if (by) netTo(by, "npcDied", { kind: n.kind, x: n.group.position.x, z: n.group.position.z });
@@ -11178,6 +11208,7 @@ function fireHitscan(w) {
     for (let pi = 0; pi < pellets; pi++) {
         camera.getWorldDirection(_d);
         _o.copy(camera.position);
+        if (TP.skip > 0 && tpVisible()) _o.addScaledVector(_d, TP.skip);   // tercera persona: sale de tu personaje
         const spread = w.spread * (zooming ? (equipped === "shotgun" ? 0.8 : 0.35) : 1) * (playerMoving ? 1.6 : 1);
         _d.x += (Math.random() - 0.5) * spread * 2;
         _d.y += (Math.random() - 0.5) * spread * 2;
@@ -11350,7 +11381,7 @@ function throwGrenade() {
     camera.updateMatrixWorld();
     camera.getWorldDirection(_d);
     const mesh = new THREE.Mesh(grenadeGeo, mat(0x3d5a3a));
-    mesh.position.copy(camera.position).addScaledVector(_d, 0.8);
+    mesh.position.copy(tpVisible() ? eyePos(v3()) : camera.position).addScaledVector(_d, 0.8);
     scene.add(mesh);
     grenades.push({ mesh, v: _d.clone().multiplyScalar(17).add(v3(0, 5, 0)), fuse: 2.3 });
     tone(200, 0.1, 0.05, "square");
@@ -14384,24 +14415,170 @@ function outfitEditor(p, paid, onChange) {
     swatches("Tenis", [0xf0f0f0, 0x111111, 0x8c2929, 0x2f5f9a, 0x5a3b22, 0xd8c060], "shoe");
 }
 
-// ---------- TU PERSONAJE SENTADO EN EL AUTO (se ve en tercera persona) ----------
+// =====================================================================
+// TERCERA PERSONA: a pie la cámara va detrás de tu hombro y ves a tu personaje
+// con las animaciones de Mixamo (caminar, correr, agachado, saltar, hacia atrás).
+// V cambia entre tercera y primera persona. Z: caminar despacio.
+// =====================================================================
+let tpMode = true, tpK = 0, walkMode = false;
+try { if (localStorage.getItem("cn_tp") === "0") tpMode = false; } catch (e) { /* sin guardado */ }
+const TP = { yaw: 0, phase: 0, move: 0, speed: 0, lx: 0, lz: 0, aim: 0, back: 0, jump: null, ground: true, zk: 0, skip: 0, init: false };
+const _tpPiv = new THREE.Vector3(), _tpF = new THREE.Vector3(), _tpR = new THREE.Vector3(), _tpS = new THREE.Vector3(), _tpQ = new THREE.Quaternion(), _tpE = new THREE.Euler();
+function tpWanted() {
+    return tpMode && !inCar() && !dead && !cine && !limbo && !horror && !hackGame && !safePad &&
+        !(typeof handVM !== "undefined" && handVM && handVM.visible) && !(zooming && equipped === "sniper");
+}
+const tpVisible = () => tpK > 0.35;
+function eyePos(out) { return out.set(player.position.x, player.position.y + 1.95 - 0.72 * crouchK, player.position.z); }
+function toggleViewMode() {
+    tpMode = !tpMode;
+    try { localStorage.setItem("cn_tp", tpMode ? "1" : "0"); } catch (e) { /* sin guardado */ }
+    toast(tpMode ? "Cámara en tercera persona (V para cambiar)" : "Cámara en primera persona (V para cambiar)", 2);
+}
+// cámara detrás del hombro derecho; no atraviesa paredes ni el piso
+function tpCamera(dt) {
+    eyePos(_tpPiv);
+    const aimZ = zooming && armedGun() ? 1 : 0;
+    TP.zk += (aimZ - TP.zk) * Math.min(1, dt * 10);
+    const run = keys["shift"] && playerMoving && !crouched ? 1 : 0;
+    const dist = (2.75 + run * 0.35) * (1 - 0.3 * TP.zk) * tpK;
+    const side = (0.6 + 0.12 * TP.zk) * tpK;
+    _tpPiv.y += 0.12 * tpK;
+    const ap = THREE.MathUtils.clamp(pitch, -0.75, 0.45);     // el brazo de la cámara no sube ni baja tanto
+    _tpF.set(-Math.sin(yaw) * Math.cos(ap), Math.sin(ap), -Math.cos(yaw) * Math.cos(ap));
+    _tpR.set(Math.cos(yaw), 0, -Math.sin(yaw));
+    // hombro (sin meterse en la pared de al lado)
+    let sd = side;
+    if (sd > 0.01) { const t = wallDistance(_tpPiv, _tpR, sd + 0.25); sd = Math.max(0, Math.min(sd, t - 0.25)); }
+    _tpS.copy(_tpPiv).addScaledVector(_tpR, sd);
+    // hacia atrás
+    let d = dist;
+    if (d > 0.01) {
+        _tpF.negate();
+        const t = wallDistance(_tpS, _tpF, d + 0.3);
+        d = Math.max(0.15, Math.min(d, t - 0.3));
+        _tpF.negate();
+    }
+    camera.position.copy(_tpS).addScaledVector(_tpF, -d);
+    const fh = floorHeight(camera.position.x, camera.position.z, _tpPiv.y);
+    if (camera.position.y < fh + 0.25) camera.position.y = fh + 0.25;
+    // las balas salen desde donde está tu personaje (no desde atrás de ti)
+    _tpF.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+    TP.skip = Math.max(0, _tpF.dot(_tpS.subVectors(_tpPiv, camera.position)) - 0.2);
+}
+
 let selfAvatar = null, selfAvatarKey = "";
+function selfGuns(h) {
+    if (h.guns) return h.guns;
+    const G = npcGeos();
+    const mk = (geo) => { const m = new THREE.Mesh(geo, vcMat); m.position.set(0, -0.06, 0); m.visible = false; h.bones.haR.add(m); return m; };
+    h.guns = { pistol: mk(G.pistol), rifle: mk(G.rifle) };
+    return h.guns;
+}
 function updateSelfAvatar(dt) {
     const c = vehicle || (ride && ride.car);
-    const show = !!c && !dead && (vehicle ? camThird : true);
+    const onFoot = !c && !dead && tpVisible();
+    const show = (!!c && !dead && (vehicle ? camThird : true)) || onFoot;
     const key = JSON.stringify(profile.outfit);
     if (selfAvatar && (selfAvatarKey !== key)) { scene.remove(selfAvatar.root); selfAvatar = null; }
-    if (!show) { if (selfAvatar) selfAvatar.root.visible = false; return; }
+    if (!show) { if (selfAvatar) selfAvatar.root.visible = false; TP.init = false; return; }
     if (!selfAvatar) { selfAvatar = buildHuman(profile.outfit); selfAvatarKey = key; scene.add(selfAvatar.root); }
-    const model = vehicle ? vehicle.model : ride.model, seat = vehicle ? 0 : ride.seat;
-    const sw = seatWorld(c.x, c.z, c.heading, model, seat);
     const h = selfAvatar;
     h.root.visible = true;
-    h.root.position.set(sw.x, sw.y, sw.z);
-    h.root.rotation.set(0, c.heading, 0);
-    const steerLook = vehicle ? (vehicle.steer || 0) * 0.5 : 0;
-    poseHuman(h, { sit: 1, t: elapsed, look: steerLook, aim: equipped && equipped !== "grenade" && !vehicle ? 1 : 0, twoHand: true });
-    if (vehicle) handsOnWheel(h, vehicle.steer || 0);
+    const guns = selfGuns(h);
+    if (c) {
+        guns.pistol.visible = guns.rifle.visible = false;
+        h.hipOff = null;
+        const model = vehicle ? vehicle.model : ride.model, seat = vehicle ? 0 : ride.seat;
+        const sw = seatWorld(c.x, c.z, c.heading, model, seat);
+        h.root.position.set(sw.x, sw.y, sw.z);
+        h.root.rotation.set(0, c.heading, 0);
+        const steerLook = vehicle ? (vehicle.steer || 0) * 0.5 : 0;
+        poseHuman(h, { sit: 1, t: elapsed, look: steerLook, aim: equipped && equipped !== "grenade" && !vehicle ? 1 : 0, twoHand: true });
+        if (vehicle) handsOnWheel(h, vehicle.steer || 0);
+        TP.init = false;
+        return;
+    }
+    poseSelfOnFoot(h, dt, guns);
+}
+
+// Tu personaje a pie
+function poseSelfOnFoot(h, dt, guns) {
+    const pp = player.position;
+    if (!TP.init) { TP.lx = pp.x; TP.lz = pp.z; TP.yaw = yaw; TP.speed = 0; TP.init = true; TP.jump = null; }
+    const dx = pp.x - TP.lx, dz = pp.z - TP.lz;
+    TP.lx = pp.x; TP.lz = pp.z;
+    let sp = Math.hypot(dx, dz) / Math.max(dt, 1e-3);
+    if (sp > 25) sp = 0;    // teletransporte
+    TP.speed += (sp - TP.speed) * Math.min(1, dt * 12);
+    const moving = TP.speed > 0.35;
+    const gun = equipped && equipped !== "grenade";
+    const armed = gun || zooming;
+    // hacia dónde camina comparado con hacia dónde ves
+    const mvYaw = moving ? Math.atan2(-dx, -dz) : TP.yaw;
+    const rel = wrapAngle(mvYaw - yaw);
+    const back = moving && Math.abs(rel) > 1.95;
+    TP.back += ((back ? 1 : 0) - TP.back) * Math.min(1, dt * 10);
+    let target;
+    if (back) target = yaw;                                                         // camina de espaldas viendo al frente
+    else if (armed) target = moving ? yaw + THREE.MathUtils.clamp(rel, -1.25, 1.25) : yaw;   // con arma: el pecho sigue la mira
+    else target = moving ? mvYaw : TP.yaw;
+    TP.yaw += wrapAngle(target - TP.yaw) * Math.min(1, dt * (moving ? 10 : 6));
+    if (!moving && armed) TP.yaw += wrapAngle(yaw - TP.yaw) * Math.min(1, dt * 12);
+    // paso: caminar (1.6 m/s) o correr (4.5 m/s) de Mixamo, a la velocidad a la que vas
+    const runK = TP.speed > 3.6 && !crouched;
+    const rate = crouched ? TP.speed / 1.25 : (runK ? Math.min(2.6, TP.speed / 3.15) : Math.min(1.9, TP.speed / 1.55));
+    TP.phase += dt * rate * Math.PI * 2 * (back ? -1 : 1);
+    TP.move += ((moving ? 1 : 0) - TP.move) * Math.min(1, dt * 9);
+    TP.aim += ((gun || punchT > 0 || meleeT > 0 ? 1 : 0) - TP.aim) * Math.min(1, dt * (punchT > 0 ? 20 : 9));
+    h.root.position.set(pp.x, pp.y, pp.z);
+    h.root.rotation.set(0, TP.yaw, 0);
+    // salto
+    if (TP.ground && !onGround && velocityY > 1 && MIX) {
+        const clip = gun ? MIX.rjump : back ? MIX.jback : (runK ? MIX.jump_run : MIX.jump);
+        if (clip) TP.jump = { clip, t: clip.up || 0, air: true };
+    }
+    TP.ground = onGround;
+    poseHuman(h, { phase: TP.phase, move: TP.move, run: runK, aim: TP.aim, twoHand: equipped !== "pistol", t: elapsed, crouch: crouchK, reload: !!reloading,
+        look: armed ? 0 : THREE.MathUtils.clamp(wrapAngle(yaw - TP.yaw), -0.9, 0.9) * 0.7 });
+    const B = h.bones;
+    const J = TP.jump;
+    if (J) {
+        const C = J.clip;
+        if (J.air) {
+            J.t = Math.min(J.t + dt * 0.9, (C.land || C.dur) - 0.03);
+            if (onGround) { J.air = false; J.t = Math.max(J.t, (C.land || C.dur) - 0.03); }
+        } else J.t += dt;
+        const w = J.air ? 1 : THREE.MathUtils.clamp(1 - (J.t - (C.land || C.dur)) / 0.25, 0, 1);
+        if (w <= 0 || J.t >= C.dur) TP.jump = null;
+        else {
+            for (const name of HUMAN_BONES) {
+                if (gun && /^(sh|up|fo|ha)[LR]$/.test(name)) continue;   // con arma: los brazos siguen apuntando
+                if (kitQ(C, name, J.t, _tpQ)) B[name].quaternion.slerp(_tpQ, w);
+            }
+            _tpS.fromArray(C.p.evaluate(J.t));
+            B.hips.position.x += (_tpS.x - B.hips.position.x) * w;
+            B.hips.position.z += (_tpS.z - B.hips.position.z) * w;
+            B.hips.position.y += (Math.min(_tpS.y, 1.0) - B.hips.position.y) * w;
+        }
+    }
+    // con arma: el pecho gira y se inclina hacia donde apuntas
+    if (armed) {
+        const tw = THREE.MathUtils.clamp(wrapAngle(yaw - TP.yaw), -1.4, 1.4), pt = THREE.MathUtils.clamp(pitch, -0.9, 0.9);
+        B.spine.quaternion.premultiply(_tpQ.setFromEuler(_tpE.set(pt * 0.3, tw * 0.4, 0)));
+        B.chest.quaternion.premultiply(_tpQ.setFromEuler(_tpE.set(pt * 0.45, tw * 0.6, 0)));
+    }
+    guns.pistol.visible = equipped === "pistol";
+    guns.rifle.visible = !!gun && equipped !== "pistol";
+}
+// punta del arma de tu personaje (para el fogonazo y la línea de la bala)
+function selfMuzzle(out) {
+    const h = selfAvatar;
+    if (!h) return eyePos(out);
+    h.root.updateMatrixWorld(true);
+    h.bones.haR.getWorldPosition(out);
+    _tpF.set(-Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), -Math.cos(yaw) * Math.cos(pitch));
+    return out.addScaledVector(_tpF, equipped === "pistol" ? 0.22 : 0.55);
 }
 
 // Manos al volante: brazos hacia adelante (no hacia atrás) y giran con el volante
@@ -18722,7 +18899,14 @@ function movePlayer(delta) {
     if (playerMoving) {
         direction.normalize();
         if (keys["shift"] && crouched) crouched = false;
-        const speed = crouched ? 2.6 : (keys["shift"] ? runSpeed : walkSpeed);
+        let speed = crouched ? 2.6 : (keys["shift"] ? runSpeed : walkSpeed);
+        if (tpK > 0.5 && !crouched) {
+            // en tercera persona: hacia atrás, apuntando o con Z se camina (para que se vea natural)
+            const backwards = direction.x * forward.x + direction.z * forward.z < -0.35;
+            if (backwards) speed = keys["shift"] ? 4.5 : 2.5;
+            else if (zooming && armedGun()) speed = keys["shift"] ? 4.5 : 2.6;
+            else if (walkMode && !keys["shift"]) speed = 2.4;
+        }
         const newX = pos.x + direction.x * speed * delta;
         const newZ = pos.z + direction.z * speed * delta;
         if (!collides(newX, pos.z, pos.y)) pos.x = newX;
@@ -18761,7 +18945,12 @@ function updateCamera(dt) {
     if (cc) camPitch = updateCarCamera(cc, dt);
     else {
         crouchK += ((crouched ? 1 : 0) - crouchK) * Math.min(1, dt * 9);
-        camera.position.set(player.position.x, player.position.y + 1.95 - 0.72 * crouchK, player.position.z);
+        // tercera persona (detrás del hombro) o primera persona
+        const want = tpWanted() ? 1 : 0;
+        tpK += (want - tpK) * Math.min(1, dt * (want ? 6 : 14));
+        if (!want && tpK < 0.02) tpK = 0;
+        if (tpK > 0) tpCamera(dt);
+        else { camera.position.set(player.position.x, player.position.y + 1.95 - 0.72 * crouchK, player.position.z); TP.skip = 0; }
         viewYaw = yaw;
     }
     if (shake > 0) {
@@ -18835,7 +19024,7 @@ async function startGame(mode, code) {
     updateCamera(0);
     clock.getDelta();
     helpHideAt = 30;
-    toast("Pulsa 1 para sacar tu pistola · M mapa · P teléfono (tu imperio) · F para subirte a un auto", 6);
+    toast("Pulsa 1 para sacar tu pistola · V cámara (tercera/primera persona) · Z caminar despacio · M mapa · P teléfono · F auto", 7);
     animate();
     // modo de pruebas (solo si la dirección termina en ?debug)
     if (location.search.includes("debug")) {
@@ -19461,7 +19650,7 @@ function animate() {
 }
 
 function renderFrame() {
-    const vm = !!(vmScene && (equipped || (fists && fists.visible) || (meleeVM && meleeVM.visible) || (handVM && handVM.visible)) && !vehicle && !dead && !cine);
+    const vm = !!(vmScene && (equipped || (fists && fists.visible) || (meleeVM && meleeVM.visible) || (handVM && handVM.visible)) && !vehicle && !dead && !cine && !tpVisible());
     if (post && quality >= 1) { renderWithPost(vm); return; }
     renderer.setRenderTarget(null);
     renderer.clear();
@@ -19505,7 +19694,8 @@ function onKeyPress(k) {
         }
         return;
     }
-    if (k === "v") { toggleCarCamera(); return; }
+    if (k === "v") { if (vehicle) toggleCarCamera(); else if (!inCar()) toggleViewMode(); return; }
+    if (k === "z" && !inCar()) { walkMode = !walkMode; toast(walkMode ? "🚶 Caminando despacio (Z)" : "Paso normal", 1.4); return; }
     if (inCar()) {
         if (SLOT_KEYS[k]) equipSlot(SLOT_KEYS[k]);
         else if (k === "q") holster();
