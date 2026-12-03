@@ -2535,6 +2535,70 @@ const kitReady = (async () => {
     }
 })();
 
+
+// =====================================================================
+// ANIMACIONES DE MIXAMO (animaciones.json): caminar, correr, agachado y muertes.
+// Se pasan al esqueleto del juego: cada hueso apunta a donde apunta en Mixamo,
+// aunque la pose de reposo sea distinta (T contra A).
+// =====================================================================
+let MIX = null;
+const MIX_KID = { hips: "spine", spine: "chest", chest: "neck", neck: "head", shL: "upL", upL: "foL", foL: "haL", shR: "upR", upR: "foR", foR: "haR", thL: "shinL", shinL: "footL", thR: "shinR", shinR: "footR" };
+const MIX_SAME = { head: "neck", haL: "foL", haR: "foR" };
+const mixReady = (async () => {
+    try {
+        await new Promise((r) => setTimeout(r, 0));     // espera a que el resto del archivo esté listo
+        await genteReady; await kitReady;
+        const res = await fetch("animaciones.json");
+        if (!res.ok) return;
+        const J = await res.json();
+        // dirección de cada hueso en reposo en la gente del juego
+        const P = GENTE && (GENTE.m_casual4 || GENTE[Object.keys(GENTE)[0]]);
+        const C = {};
+        const va = new THREE.Vector3(), vb = new THREE.Vector3();
+        for (const name of HUMAN_BONES) {
+            const kid = MIX_KID[name];
+            if (!kid || !P || !J.dirs[name]) continue;
+            va.copy(P.joints[kid]).sub(P.joints[name]).normalize();
+            vb.fromArray(J.dirs[name]).normalize();
+            C[name] = new THREE.Quaternion().setFromUnitVectors(va, vb);
+        }
+        for (const n in MIX_SAME) C[n] = C[MIX_SAME[n]] ? C[MIX_SAME[n]].clone() : new THREE.Quaternion();
+        for (const name of HUMAN_BONES) if (!C[name]) C[name] = new THREE.Quaternion();
+        const clips = {};
+        const X = {}, q = new THREE.Quaternion();
+        for (const key in J.clips) {
+            const c = J.clips[key], nF = c.p.length / 3;
+            const times = new Float32Array(nF);
+            for (let i = 0; i < nF; i++) times[i] = Math.min(c.dur, i / c.fps);
+            const vals = {};
+            for (const name of HUMAN_BONES) vals[name] = new Float32Array(nF * 4);
+            for (let i = 0; i < nF; i++) {
+                for (const name of HUMAN_BONES) {
+                    const arr = c.q[name];
+                    X[name] = (X[name] || new THREE.Quaternion());
+                    if (arr) X[name].fromArray(arr, i * 4).normalize().multiply(C[name]); else X[name].identity();
+                }
+                for (const name of HUMAN_BONES) {
+                    const par = BONE_DEF[name][0];
+                    if (par) q.copy(X[par]).invert().multiply(X[name]); else q.copy(X[name]);
+                    q.normalize().toArray(vals[name], i * 4);
+                }
+            }
+            const clip = { dur: c.dur, q: {}, p: null, sq: {}, sp: null };
+            for (const name of HUMAN_BONES) clip.q[name] = new THREE.QuaternionLinearInterpolant(times, vals[name], 4, new Float32Array(4));
+            clip.p = new THREE.LinearInterpolant(times, new Float32Array(c.p), 3, new Float32Array(3));
+            clips[key] = clip;
+        }
+        MIX = clips;
+        // caminar y correr de Mixamo para todos
+        if (KIT && KIT.clips) { if (clips.walk) KIT.clips.walk = clips.walk; if (clips.run) KIT.clips.run = clips.run; }
+    } catch (err) {
+        console.warn("No se pudieron cargar las animaciones de Mixamo", err);
+    }
+})();
+// qué muerte de Mixamo va con cada forma de morir
+const MIX_DEATH = { head: "d_flyback", headR: "d_dying2", running: "d_run", frontBack: "d_flyback", frontKnees: "d_dying", back: "d_back", collapse: "d_dying2", collapseR: "d_dying" };
+
 // Qué piezas lleva cada atuendo: [pieza, color, material]
 function kitRecipe(o) {
     const F = !!o.female, g = F ? "f" : "m";
@@ -2739,24 +2803,28 @@ function poseKit(h, s) {
     const ti = (((s.t || 0) % C.idle.dur) + C.idle.dur) % C.idle.dur;
     let ph = (s.phase || 0) / (Math.PI * 2);
     ph -= Math.floor(ph);
+    // agachado y caminando: animación de caminar agachado (de Mixamo)
+    const crIn = s.crouch || 0;
+    const cw = MIX && crIn > 0.5 && m > 0.05 ? MIX : null;
+    const WC = cw ? cw.cwalk : C.walk, RC = cw ? cw.crun : C.run;
     for (const name of HUMAN_BONES) {
         const q = B[name].quaternion;
         if (!kitQ(C.idle, name, ti, q)) q.identity();
         if (m > 0.001) {
-            kitQ(C.walk, name, ph * C.walk.dur, _ka) || _ka.identity();
-            if (rw > 0.001) { kitQ(C.run, name, ph * C.run.dur, _kb) || _kb.identity(); _ka.slerp(_kb, rw); }
+            kitQ(WC, name, ph * WC.dur, _ka) || _ka.identity();
+            if (rw > 0.001) { kitQ(RC, name, ph * RC.dur, _kb) || _kb.identity(); _ka.slerp(_kb, rw); }
             q.slerp(_ka, m);
         }
     }
     // altura de la cadera
     _kv.fromArray(C.idle.p.evaluate(ti));
     if (m > 0.001) {
-        _kv2.fromArray(C.walk.p.evaluate(ph * C.walk.dur));
-        if (rw > 0.001) _kv2.lerp(_kv3.fromArray(C.run.p.evaluate(ph * C.run.dur)), rw);
+        _kv2.fromArray(WC.p.evaluate(ph * WC.dur));
+        if (rw > 0.001) _kv2.lerp(_kv3.fromArray(RC.p.evaluate(ph * RC.dur)), rw);
         _kv.lerp(_kv2, m);
     }
-    // agacharse (se suma al caminar)
-    const cr = s.crouch || 0;
+    // agacharse (se suma al caminar; si ya camina agachado, solo lo que falta cuando está quieto)
+    const cr = cw ? crIn * (1 - m) : crIn;
     if (cr > 0.001) {
         for (const name in C.crouch.sq) {
             _ka.identity().slerp(C.crouch.sq[name], cr);
@@ -9107,12 +9175,32 @@ function startDeath(n, type) {
     const g = n.group;
     g.rotation.order = "YXZ";
     n.death = { keys: DEATHS[type] || DEATHS.collapse, t: 0, yaw: g.rotation.y, x0: g.position.x, z0: g.position.z, base: n.deadBase, type, done: false };
+    // muertes de Mixamo (más naturales); agachado tiene la suya
+    let mk = MIX_DEATH[type];
+    if (n.crouch > 0.5 && type !== "running") mk = "d_crouch";
+    else if (type === "running" && !n.run && n.fleeT <= 0) mk = "d_walk";
+    if (MIX && mk && MIX[mk] && n.h && n.h.kit) n.death.mix = MIX[mk];
 }
 const _dpose = {};
 function updateDeath(n, dt) {
     const D = n.death, K = D.keys, g = n.group, B = n.h.bones;
     if (D.done) {
         if (n.pool) updatePool(n, dt);
+        return;
+    }
+    if (D.mix) {
+        const M = D.mix;
+        D.t += dt;
+        const t = Math.min(M.dur, D.t);
+        for (const name of HUMAN_BONES) { if (!kitQ(M, name, t, B[name].quaternion)) B[name].quaternion.identity(); }
+        B.hips.position.fromArray(M.p.evaluate(t));
+        if (n.h.hipOff) B.hips.position.add(n.h.hipOff);
+        g.rotation.set(0, D.yaw, 0);
+        g.position.y = D.base;
+        if (D.t >= M.dur) {
+            D.done = true;
+            setTimeout(() => { if (!n.removed) bloodPool(n); }, 300);
+        }
         return;
     }
     D.t += dt;
