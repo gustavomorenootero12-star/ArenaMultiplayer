@@ -2911,7 +2911,11 @@ const GENTE_INFO = {   // tono de piel (0 claro .. 1 oscuro) y para qué sirve c
     m_work: { tone: 0.3, tags: "civil" }, m_suit: { tone: 0.15, tags: "fbi" }, m_old: { tone: 0.2, tags: "civil" },
     f_casual1: { tone: 0.15, tags: "civil" }, f_casual2: { tone: 0.85, tags: "civil" }, f_sport: { tone: 0.3, tags: "civil" },
     f_suit: { tone: 0.15, tags: "fbi" }, f_casual3: { tone: 0.75, tags: "civil" },
-    f_baile1: { tone: 0.3, tags: "dancer" }, f_baile2: { tone: 0.85, tags: "dancer" }, f_baile3: { tone: 0.2, tags: "dancer" }
+    f_baile1: { tone: 0.3, tags: "dancer" }, f_baile2: { tone: 0.85, tags: "dancer" }, f_baile3: { tone: 0.2, tags: "dancer" },
+    // personajes de Mixamo (gente2.glb)
+    m_swat: { tone: 0.3, tags: "swat", own: 1 }, m_mx18: { tone: 0.85, tags: "thug guard", own: 1 },
+    f_mx13: { tone: 0.15, tags: "civil", own: 1 }, f_mx21: { tone: 0.2, tags: "civil", own: 1 }, f_mx27: { tone: 0.8, tags: "civil", own: 1 },
+    f_mx37: { tone: 0.2, tags: "civil", own: 1 }, f_mx02: { tone: 0.15, tags: "civil", own: 1 }
 };
 const genteReady = (async () => {
     try {
@@ -2921,9 +2925,11 @@ const genteReady = (async () => {
         const gltf = await loader.loadAsync("gente.glb");
         // las bailarinas del cabaret vienen en otro archivo (si no está, el club usa gente normal)
         const extra = await loader.loadAsync("bailarinas.glb").catch(() => null);
+        // personajes de Mixamo pasados al mismo esqueleto (SWAT, guardia y gente de la calle)
+        const extra2 = await loader.loadAsync("gente2.glb").catch(() => null);
         const people = {};
         const mats = new Map();
-        for (const sc of [gltf.scene, extra && extra.scene]) {
+        for (const sc of [gltf.scene, extra && extra.scene, extra2 && extra2.scene]) {
         if (!sc) continue;
         sc.updateMatrixWorld(true);
         sc.traverse((o) => {
@@ -2974,6 +2980,7 @@ function pickPerson(o) {
     if (o.person && GENTE[o.person]) return o.person;
     const keys = Object.keys(GENTE).filter((k) => !/dancer/.test((GENTE_INFO[k] || {}).tags || ""));
     const F = !!o.female;
+    if (o.vest && !F && GENTE.m_swat) return "m_swat";
     if (o.vest || o.badge) return GENTE[F ? "f_suit" : "m_casual1"] ? (F ? "f_suit" : "m_casual1") : keys[0];
     if (o.tie) return F ? "f_suit" : "m_suit";
     const tone = 1 - new THREE.Color(o.skin || 0xd9a070).getHSL({ h: 0, s: 0, l: 0 }).l * 1.25;
@@ -3094,7 +3101,8 @@ function buildHumanGente(o) {
     const holder = new THREE.Group();
     holder.add(bones.hips);
     root.add(holder);
-    const dark = o.vest;   // SWAT: ropa más oscura
+    const ownLook = (GENTE_INFO[key] || {}).own;   // ya trae su propia ropa, casco o gorra
+    const dark = o.vest && !ownLook;   // SWAT: ropa más oscura
     for (const part of P.parts) {
         let mt = part.mat;
         if (dark && !/body|skin|eye|brow|short|long|bob|afro|pony|braid/i.test(part.name)) {
@@ -3115,7 +3123,7 @@ function buildHumanGente(o) {
         holder.add(m);
         meshes.push(m);
     }
-    const acc = genteAccessories(o, P);
+    const acc = ownLook ? null : genteAccessories(o, P);
     if (acc) for (const g of acc) {
         const m = new THREE.SkinnedMesh(g, humanMaterial());
         m.castShadow = true;
@@ -5492,7 +5500,8 @@ const MODEL_INFO = {
     deportivo: { cls: "deportivo", speed: 50, name: "Deportivo", seats: 2 }, muscle: { cls: "deportivo", speed: 46, name: "Muscle", seats: 2 },
     super: { cls: "deportivo", speed: 58, name: "Superdeportivo", seats: 2 },
     suv: { cls: "grande", speed: 38, name: "Camioneta", seats: 6 }, van: { cls: "grande", speed: 31, name: "Minibús", seats: 8 },
-    pickup: { cls: "grande", speed: 36, name: "Pickup", seats: 6 }
+    pickup: { cls: "grande", speed: 36, name: "Pickup", seats: 6 },
+    bmw: { cls: "normal", speed: 41, name: "BMW M5", seats: 4 }, r390: { cls: "deportivo", speed: 60, name: "Nissan R390", seats: 2 }
 };
 // Para dibujar menos: las piezas se juntan en 5 grupos (pintura, vidrio, luces, metal y lo demás)
 const CAR_GROUP = { pintura: "pintura", vidrio: "vidrio", faro: "luz", calavera: "luz", naranja: "luz", taxi: "luz", cromo: "metal", rin: "metal", freno: "metal" };
@@ -5536,9 +5545,12 @@ const autosReady = (async () => {
         const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
         const { mergeGeometries } = await import("three/addons/utils/BufferGeometryUtils.js");
         const gltf = await new GLTFLoader().loadAsync("autos.glb");
-        gltf.scene.updateMatrixWorld(true);
+        // autos bajados de internet y pasados al mismo formato (BMW M5, Nissan R390)
+        const gltf2 = await new GLTFLoader().loadAsync("autos2.glb").catch(() => null);
+        const nodes = [];
+        for (const G of [gltf, gltf2]) { if (!G) continue; G.scene.updateMatrixWorld(true); nodes.push(...G.scene.children); }
         const models = {};
-        for (const node of gltf.scene.children) {
+        for (const node of nodes) {
             if (!node.name.startsWith("C_")) continue;
             const name = node.name.slice(2);
             const inv = node.matrixWorld.clone().invert(), buckets = {}, wheelSrc = { llanta: [], rin: [] };
@@ -5612,11 +5624,13 @@ const autosReady = (async () => {
 })();
 // modelo de Blender para cada tipo de auto del juego
 const CAR_MODEL = { police: "patrulla", fbi: "suv", suv: "suv", muscle: "muscle", sport: "deportivo", super: "super" };
-const CIVIL_MODELS = ["sedan", "sedan", "compacto", "compacto", "pickup", "van", "taxi", "descapotable", "sedan", "suv"];
+const CIVIL_MODELS = ["sedan", "sedan", "compacto", "compacto", "pickup", "van", "taxi", "descapotable", "sedan", "suv", "bmw"];
 const OLD_SEATS = [[-0.45, 0.2, 0.12], [0.45, 0.2, 0.12], [-0.45, 1.25, 0.12], [0.45, 1.25, 0.12]];
 function modelFor(kind, variant, model) {
     if (model && AUTOS && AUTOS[model]) return model;
-    return kind === "car" ? CIVIL_MODELS[(variant || 0) % CIVIL_MODELS.length] : CAR_MODEL[kind];
+    if (kind === "car") { const m = CIVIL_MODELS[(variant || 0) % CIVIL_MODELS.length]; return AUTOS && !AUTOS[m] ? "sedan" : m; }
+    if (kind === "super" && AUTOS && AUTOS.r390 && (variant || 0) % 3 === 1) return "r390";   // de vez en cuando el Nissan
+    return CAR_MODEL[kind];
 }
 // Datos del modelo (clase, asientos, tamaño); sirve aunque no haya archivo
 function carInfo(model) {
@@ -8663,6 +8677,7 @@ function outfitFor(kind, o) {
         out.bottom = "pants"; out.bottomColor = kind === "guard" ? 0x1f2533 : 0x1b2a4a;
         out.shoe = 0x111111; out.badge = true; out.glasses = false;
         out.hat = { type: "police", color: kind === "guard" ? 0x1f2533 : 0x13234a };
+        if (kind === "guard" && !out.female) out.person = "m_mx18";   // guardia de seguridad de negro
     } else if (kind === "swat") {
         out.female = false; out.beard = false; out.hairStyle = "buzz";
         out.top = "long"; out.topColor = 0x2b2e33; out.bottom = "pants"; out.bottomColor = 0x22252a;
@@ -13542,7 +13557,9 @@ const VEHICLES = [
     { id: "descapotable", name: "Descapotable Brisa", kind: "car", model: "descapotable", price: 26000, color: 0xf2f2f2 },
     { id: "sport", name: "Deportivo Rayo", kind: "sport", model: "deportivo", price: 32000, color: 0xf9a825 },
     { id: "suv", name: "Camioneta Blindada", kind: "suv", model: "suv", price: 45000, color: 0x1a1c20, armor: 0.35 },
-    { id: "super", name: "Superauto Cometa", kind: "super", model: "super", price: 95000, color: 0x00bcd4 }
+    { id: "super", name: "Superauto Cometa", kind: "super", model: "super", price: 95000, color: 0x00bcd4 },
+    { id: "bmw", name: "BMW M5", kind: "car", model: "bmw", price: 38000, color: 0x1a1c20 },
+    { id: "r390", name: "Nissan R390 GT1", kind: "super", model: "r390", price: 130000, color: 0x1d3c8f }
 ];
 function vehSpeed(d) { return d.kind === "car" ? carInfo(d.model).speed : CAR_KINDS[d.kind].speed; }
 const PAINTS = [0xd84e4e, 0x4185d8, 0xe5c44d, 0x42a477, 0x9c69c9, 0xf2f2f2, 0x1a1c20, 0xe58b39, 0x00bcd4, 0xb8975a];
@@ -13818,8 +13835,8 @@ function callVehicle(i) {
 // teléfono los pides, y si se dañan los reparas ahí mismo.
 // =====================================================================
 const AGENCIES = [
-    { name: "AUTOS DEL MAR", b: [-280, 120, "S"], alt: [[-200, 40, "S"], [-120, 40, "N"], [-280, -120, "N"], [-200, 120, "N"], [120, 200, "S"]], tier: ["compacto", "sedan", "pickup", "van", "muscle"], color: 0x1f8a8a },
-    { name: "PREMIUM MOTORS", b: [200, -200, "N"], alt: [[120, -280, "N"], [280, -120, "S"]], tier: ["descapotable", "sport", "suv", "super", "muscle"], color: 0x15171a }
+    { name: "AUTOS DEL MAR", b: [-280, 120, "S"], alt: [[-200, 40, "S"], [-120, 40, "N"], [-280, -120, "N"], [-200, 120, "N"], [120, 200, "S"]], tier: ["compacto", "sedan", "pickup", "muscle", "bmw"], color: 0x1f8a8a },
+    { name: "PREMIUM MOTORS", b: [200, -200, "N"], alt: [[120, -280, "N"], [280, -120, "S"]], tier: ["descapotable", "sport", "suv", "super", "r390"], color: 0x15171a }
 ];
 let dealerSel = null;
 function createAgencies() {
