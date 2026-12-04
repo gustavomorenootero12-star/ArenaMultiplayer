@@ -2916,7 +2916,9 @@ const GENTE_INFO = {   // tono de piel (0 claro .. 1 oscuro) y para qué sirve c
     // personajes de Mixamo (gente2.glb)
     m_swat: { tone: 0.3, tags: "swat", own: 1 }, m_mx18: { tone: 0.85, tags: "thug guard", own: 1 },
     f_mx13: { tone: 0.15, tags: "civil", own: 1 }, f_mx21: { tone: 0.2, tags: "civil", own: 1 }, f_mx27: { tone: 0.8, tags: "civil", own: 1 },
-    f_mx37: { tone: 0.2, tags: "civil", own: 1 }, f_mx02: { tone: 0.15, tags: "civil", own: 1 }
+    f_mx37: { tone: 0.2, tags: "civil", own: 1 }, f_mx02: { tone: 0.15, tags: "civil", own: 1 },
+    f_mx22: { tone: 0.15, tags: "civil", own: 1 }, f_mx26: { tone: 0.85, tags: "civil", own: 1 },
+    m_mx28: { tone: 0.85, tags: "civil thug", own: 1 }, m_mx38: { tone: 0.2, tags: "civil", own: 1 }
 };
 const genteReady = (async () => {
     try {
@@ -5528,7 +5530,10 @@ const MODEL_INFO = {
     super: { cls: "deportivo", speed: 58, name: "Superdeportivo", seats: 2 },
     suv: { cls: "grande", speed: 38, name: "Camioneta", seats: 6 }, van: { cls: "grande", speed: 31, name: "Minibús", seats: 8 },
     pickup: { cls: "grande", speed: 36, name: "Pickup", seats: 6 },
-    bmw: { cls: "normal", speed: 41, name: "BMW M5", seats: 4 }, r390: { cls: "deportivo", speed: 60, name: "Nissan R390", seats: 2 }
+    bmw: { cls: "normal", speed: 41, name: "BMW M5", seats: 4 }, r390: { cls: "deportivo", speed: 60, name: "Nissan R390", seats: 2 },
+    m3: { cls: "normal", speed: 44, name: "BMW M3", seats: 4 }, gto: { cls: "normal", speed: 42, name: "Pontiac GTO 1965", seats: 4 },
+    lb: { cls: "deportivo", speed: 50, name: "Dodge Challenger", seats: 4 }, nfs: { cls: "deportivo", speed: 56, name: "Corvette Stingray", seats: 2 },
+    f40: { cls: "deportivo", speed: 62, name: "Ferrari F40", seats: 2 }
 };
 // Para dibujar menos: las piezas se juntan en 5 grupos (pintura, vidrio, luces, metal y lo demás)
 const CAR_GROUP = { pintura: "pintura", vidrio: "vidrio", faro: "luz", calavera: "luz", naranja: "luz", taxi: "luz", cromo: "metal", rin: "metal", freno: "metal" };
@@ -5651,12 +5656,15 @@ const autosReady = (async () => {
 })();
 // modelo de Blender para cada tipo de auto del juego
 const CAR_MODEL = { police: "patrulla", fbi: "suv", suv: "suv", muscle: "muscle", sport: "deportivo", super: "super" };
-const CIVIL_MODELS = ["sedan", "sedan", "compacto", "compacto", "pickup", "van", "taxi", "descapotable", "sedan", "suv", "bmw"];
+const CIVIL_MODELS = ["sedan", "sedan", "compacto", "compacto", "pickup", "van", "taxi", "descapotable", "sedan", "suv", "bmw", "m3", "gto"];
+// otros modelos que salen de vez en cuando en el tráfico de cada tipo
+const MODEL_VARIANTS = { super: ["super", "r390", "nfs", "f40"], muscle: ["muscle", "lb", "gto"], sport: ["deportivo", "m3"] };
 const OLD_SEATS = [[-0.45, 0.2, 0.12], [0.45, 0.2, 0.12], [-0.45, 1.25, 0.12], [0.45, 1.25, 0.12]];
 function modelFor(kind, variant, model) {
     if (model && AUTOS && AUTOS[model]) return model;
     if (kind === "car") { const m = CIVIL_MODELS[(variant || 0) % CIVIL_MODELS.length]; return AUTOS && !AUTOS[m] ? "sedan" : m; }
-    if (kind === "super" && AUTOS && AUTOS.r390 && (variant || 0) % 3 === 1) return "r390";   // de vez en cuando el Nissan
+    const V = MODEL_VARIANTS[kind];
+    if (V && AUTOS) { const m = V[(variant || 0) % V.length]; if (AUTOS[m]) return m; }
     return CAR_MODEL[kind];
 }
 // Datos del modelo (clase, asientos, tamaño); sirve aunque no haya archivo
@@ -9240,7 +9248,7 @@ function startDeath(n, type) {
     let mk = MIX_DEATH[type];
     if (n.crouch > 0.5 && type !== "running") mk = "d_crouch";
     else if (type === "running" && !n.run && n.fleeT <= 0) mk = "d_walk";
-    if (MIX && mk && MIX[mk] && n.h && n.h.kit && LAW[n.kind]) n.death.mix = MIX[mk];   // solo los policías
+    if (MIX && mk && MIX[mk] && n.h && n.h.kit) n.death.mix = MIX[mk];   // muertes de Mixamo para todos
 }
 const _dpose = {};
 function updateDeath(n, dt) {
@@ -9412,20 +9420,63 @@ function zoneOf(x, z, y) {
     return { it: null, lv: 0 };
 }
 
+// ¿La línea de A a B atraviesa el rectángulo R? (para no chocar contra la pared de un edificio)
+function segHitsRect(ax, az, bx, bz, R) {
+    let t0 = 0, t1 = 1;
+    const dx = bx - ax, dz = bz - az;
+    const P = [-dx, dx, -dz, dz], Qv = [ax - R.minX, R.maxX - ax, az - R.minZ, R.maxZ - az];
+    for (let i = 0; i < 4; i++) {
+        if (P[i] === 0) { if (Qv[i] < 0) return false; continue; }
+        const r = Qv[i] / P[i];
+        if (P[i] < 0) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+    }
+    return t0 < t1;
+}
+// Si el edificio está en medio, rodearlo por sus esquinas (por el lado más corto)
+function aroundBuilding(it, fx, fz, tx, tz) {
+    const R = { minX: it.minX - 1.2, maxX: it.maxX + 1.2, minZ: it.minZ - 1.2, maxZ: it.maxZ + 1.2 };
+    if (!segHitsRect(fx, fz, tx, tz, R)) return [];
+    const m = 4.5, C = [[it.minX - m, it.minZ - m], [it.maxX + m, it.minZ - m], [it.maxX + m, it.maxZ + m], [it.minX - m, it.maxZ + m]];
+    // probar cada esquina visible como inicio, en los dos sentidos: el camino más corto
+    let bestPath = null, bestLen = 1e9;
+    for (let s0 = 0; s0 < 4; s0++) {
+        if (segHitsRect(fx, fz, C[s0][0], C[s0][1], R)) continue;
+        for (const dir of [1, 3]) {
+            const path = [C[s0]]; let i = s0, len = Math.hypot(C[s0][0] - fx, C[s0][1] - fz);
+            for (let k = 0; k < 4 && segHitsRect(C[i][0], C[i][1], tx, tz, R); k++) { const j = (i + dir) % 4; len += Math.hypot(C[j][0] - C[i][0], C[j][1] - C[i][1]); i = j; path.push(C[i]); }
+            len += Math.hypot(tx - C[i][0], tz - C[i][1]);
+            if (len < bestLen) { bestLen = len; bestPath = path; }
+        }
+    }
+    if (!bestPath) return [];
+    return bestPath.map(([x, z]) => v3(x, 0, z));
+}
 // Camino por puertas y rampas para llegar a donde estás
 function planPath(from, fy, to, ty) {
     const a = zoneOf(from.x, from.z, fy), b = zoneOf(to.x, to.z, ty);
     const path = [];
-    if (a.it === b.it && a.lv === b.lv) return path;
+    if (a.it === b.it && a.lv === b.lv) {
+        // los dos afuera: si un edificio con interior queda en medio, rodearlo
+        if (!a.it) for (const it of interiors) { const d = aroundBuilding(it, from.x, from.z, to.x, to.z); if (d.length) return d; }
+        return path;
+    }
     if (a.it) {
         if (a.it !== b.it || a.lv !== b.lv) {
             if (a.lv === -1) path.push(a.it.downOff, a.it.downBot, a.it.downTop);
             if (a.lv === 1) path.push(a.it.upTop, a.it.upBot);
         }
-        if (a.it !== b.it) path.push(a.it.doorIn, a.it.doorOut);
+        if (a.it !== b.it) {
+            path.push(a.it.doorIn, a.it.doorOut);
+            path.push(...aroundBuilding(a.it, a.it.doorOut.x, a.it.doorOut.z, to.x, to.z));   // ya afuera, rodear su edificio
+        }
     }
     if (b.it) {
-        if (a.it !== b.it) path.push(b.it.doorOut, b.it.doorIn);
+        if (a.it !== b.it) {
+            const sx = path.length ? path[path.length - 1].x : from.x, sz = path.length ? path[path.length - 1].z : from.z;
+            path.push(...aroundBuilding(b.it, sx, sz, b.it.doorOut.x, b.it.doorOut.z));          // llegar a la puerta sin chocar con la pared
+            path.push(b.it.doorOut, b.it.doorIn);
+        }
         if (b.lv === -1) path.push(b.it.downTop, b.it.downBot, b.it.downOff);
         if (b.lv === 1) path.push(b.it.upBot, b.it.upTop);
     }
@@ -9437,7 +9488,7 @@ function navigate(n, goal, dt, speed) {
     n.planT -= dt;
     const gz = zoneOf(goal.x, goal.z, goal.y);
     const key = interiors.indexOf(gz.it) + ":" + gz.lv;
-    if (key !== n.planKey || (n.planT <= 0 && n.path.length === 0)) {
+    if (key !== n.planKey || (n.planT <= 0 && (n.path.length === 0 || n.path.length > 0 && !gz.it))) {
         n.planKey = key;
         n.planT = 2;
         n.path = planPath(p, p.y, goal, goal.y);
@@ -9673,7 +9724,13 @@ function updateCop(n, dt, dx, dz, dist) {
     n.thinkT -= dt;
     if (n.thinkT <= 0) {
         n.thinkT = rnd(2.6, 4.2);
-        if (!n.sees) { n.state = "search"; n.cover = null; }
+        // ¿estás atrincherado adentro de un edificio (banco, tienda) y este policía está afuera?
+        const tzIt = inCar() ? null : zoneOf(T.x, T.z, T.y).it, myIt = zoneOf(p.x, p.z, p.y).it;
+        n.siegeIt = tzIt && tzIt !== myIt ? tzIt : null;
+        // después de un rato sin verte, algunos patrulleros también entran
+        if (n.siegeIt && n.kind === "police" && !n.breach && elapsed - lastSeenAt > 30 && Math.random() < 0.15) n.breach = true;
+        if (n.siegeIt) { n.cover = null; n.state = n.kind === "police" && !n.breach ? "siege" : "breach"; }
+        else if (!n.sees) { n.state = "search"; n.cover = null; }
         else if (n.role === "flank" && dist > 14 && dist < 45 && Math.random() < 0.5) n.state = "flank";
         else if (dist > range) n.state = "advance";
         else if (n.shield) n.state = "push";
@@ -9687,8 +9744,32 @@ function updateCop(n, dt, dx, dz, dist) {
         }
     }
 
-    let aim = false;
+    let aim = false, faceX = null, faceZ = 0;
     switch (n.state) {
+        case "siege": {
+            // la patrulla rodea la entrada: se pone detrás, agachada, apuntando a la puerta
+            const it = n.siegeIt;
+            if (!it) { n.state = "search"; break; }
+            const ox = it.doorOut.x - it.doorIn.x, oz = it.doorOut.z - it.doorIn.z, ol = Math.hypot(ox, oz) || 1, ux = ox / ol, uz = oz / ol;
+            if (n.siegeSlot === undefined) n.siegeSlot = siegeCount++ % 8;
+            const k = n.siegeSlot, side = (k % 2 ? 1 : -1) * Math.ceil((k + 1) / 2);
+            const dd = 10 + (k % 3) * 2.5, lat = side * 3.4;
+            _sg.x = it.doorOut.x + ux * dd - uz * lat; _sg.z = it.doorOut.z + uz * dd + ux * lat; _sg.y = 0;
+            if (Math.hypot(_sg.x - p.x, _sg.z - p.z) > 1.2) navigate(n, _sg, dt, speed);
+            else {
+                n.walking = false; n.run = false;
+                n.crouchTarget = n.sees ? 0 : 1;
+                faceX = it.doorOut.x; faceZ = it.doorOut.z;
+                aim = true;
+            }
+            if (n.sees && dist < 70) { aim = true; faceX = null; copFire(n, dt, dist); }
+            break;
+        }
+        case "breach":
+            // SWAT/FBI entran por la puerta y te buscan adentro
+            navigate(n, T, dt, n.sees ? speed * 0.6 : speed * 0.9);
+            if (n.sees && dist < range * 1.3) { aim = true; n.run = false; copFire(n, dt, dist); }
+            break;
         case "search":
             navigate(n, copSearchPoint(n), dt, speed * 0.7);
             break;
@@ -9746,7 +9827,7 @@ function updateCop(n, dt, dx, dz, dist) {
             if (n.strafeT <= 0) { n.strafeT = rnd(2.5, 4.5); n.strafeDir = Math.random() < 0.35 ? -n.strafeDir : 0; }
             const l = dist || 1;
             const sx = p.x - dz / l * 2 * n.strafeDir, sz = p.z + dx / l * 2 * n.strafeDir;
-            if (dist > range * 0.8) moveNpcToward(n, T.x, T.z, dt, speed * 0.55);
+            if (dist > range * 0.8) navigate(n, T, dt, speed * 0.55);
             else if (n.strafeDir && n.strafeT > 1.6) moveNpcToward(n, sx, sz, dt, 1.5);
             else n.walking = false;
             n.run = false;
@@ -9756,9 +9837,12 @@ function updateCop(n, dt, dx, dz, dist) {
             if (n.suppressT > 0 && n.thinkT > 0.4) n.thinkT = 0.4;
         }
     }
-    if (aim) turnTo(n.group, yawTo(dx, dz), Math.min(1, dt * 10));
+    if (faceX !== null) turnTo(n.group, yawTo(faceX - p.x, faceZ - p.z), Math.min(1, dt * 6));
+    else if (aim) turnTo(n.group, yawTo(dx, dz), Math.min(1, dt * 10));
     return aim;
 }
+let siegeCount = 0;
+const _sg = { x: 0, y: 0, z: 0 };
 
 function updateNpcs(dt) {
     const pp = player.position;
@@ -10621,6 +10705,7 @@ function buildViewModels() {
     const tan = new THREE.MeshStandardMaterial({ color: 0x6f5d45, metalness: 0.05, roughness: 0.7 });
     const brass = new THREE.MeshStandardMaterial({ color: 0xc9a24a, metalness: 0.9, roughness: 0.3 });
     const skinM = new THREE.MeshStandardMaterial({ color: profile.outfit.skin || 0xf2bd91, roughness: 0.7 });
+    skinM.userData.skin = true;
     const sleeveM = new THREE.MeshStandardMaterial({ color: profileShirt(), roughness: 0.9 });
     sleeveM.userData.sleeve = true;
     const lensM = new THREE.MeshStandardMaterial({ color: 0x4fa3ff, metalness: 0.2, roughness: 0.05, transparent: true, opacity: 0.35 });
@@ -10855,6 +10940,56 @@ function buildViewModels() {
         gr.add(pin);
         hand(gr, 0.01, -0.04, 0.03, [0.16, -0.4, 0.5]);
     });
+}
+
+// ---------- Armas reales (armas.glb): AK-47 para el rifle y PP-19 Vityaz para el subfusil ----------
+// Se ponen en lugar de las de cajitas; tus manos y la recarga se quedan igual.
+let ARMAS = null;
+const REAL_GUNS = {
+    rifle: { id: "ak", muzzle: [0, 0.012, -0.55], ads: { x: 0, y: -0.06, z: -0.3 } },
+    smg: { id: "vit", muzzle: [0, 0.023, -0.33], ads: { x: 0, y: -0.058, z: -0.36 } }
+};
+const armasReady = (async () => {
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+        const g = await new GLTFLoader().loadAsync("armas.glb");
+        ARMAS = {};
+        for (const n of g.scene.children) if (n.name.startsWith("W_")) ARMAS[n.name.slice(2)] = n;
+        applyRealGuns();
+    } catch (err) { console.warn("No se pudieron cargar las armas reales", err); }
+})();
+function applyRealGuns() {
+    if (!ARMAS || !vmRoot) return;
+    for (const slot in REAL_GUNS) {
+        const R = REAL_GUNS[slot], gr = viewModels[slot], W = ARMAS[R.id];
+        if (!gr || !W || gr.userData.real) continue;
+        const U = gr.userData;
+        const isHand = (o) => o.material && (o.material.userData.skin || o.material.userData.sleeve);
+        // esconder las piezas de cajitas (no las manos, ni el fogonazo)
+        for (const ch of gr.children) {
+            if (ch === U.flash || ch === U.lh || ch === U.mag || isHand(ch)) continue;
+            ch.visible = false;
+        }
+        if (U.mag) for (const ch of U.mag.children) ch.visible = false;
+        const real = new THREE.Group();
+        for (const m of W.children) {
+            const mm = m.clone();
+            mm.material = m.material.clone();
+            if (mm.material.map) mm.material.map.anisotropy = 4;
+            if (/_mag_/.test(m.name) && U.mag) {
+                // el cargador va dentro de su grupo para que salga al recargar
+                U.mag.updateMatrix();
+                mm.applyMatrix4(new THREE.Matrix4().copy(U.mag.matrix).invert());
+                U.mag.add(mm);
+            } else real.add(mm);
+        }
+        gr.add(real);
+        U.real = real;
+        U.muzzle.set(R.muzzle[0], R.muzzle[1], R.muzzle[2]);
+        U.flash.position.set(R.muzzle[0], R.muzzle[1], R.muzzle[2] - 0.06);
+        U.ads = Object.assign({}, U.ads, R.ads);
+    }
 }
 
 // Cómo patea cada arma: retroceso del modelo, cuánto sube y se mueve la mira, sacudida
@@ -11197,7 +11332,7 @@ function applyNpcHit(n, I, by) {
     if (by) addWoundMark(n, I.zone, I.point);
     const dieNow = () => {
         if (local) hitMarker(true);
-        if (I.blast && LAW[n.kind] && I.weapon === "shotgun" && (I.zone === "torso" || I.part === 2) && MIX && MIX.d_flyback && shotFromFront(n, I.dir)) killNpc(n, local, { type: "flyback" });   // escopetazo al pecho: sale volando hacia atrás
+        if (I.blast && I.weapon === "shotgun" && (I.zone === "torso" || I.part === 2) && MIX && MIX.d_flyback && shotFromFront(n, I.dir)) killNpc(n, local, { type: "flyback" });   // escopetazo al pecho: sale volando hacia atrás
         else if (I.blast) { killNpc(n, local, { type: "collapse" }); blastNpc(n, I.dir, I.bp, I.bu); }
         else killNpc(n, local, { type: pickDeath(n, I.zone, I.dir) });
         goreOnDeath(n, I);
@@ -13586,7 +13721,12 @@ const VEHICLES = [
     { id: "suv", name: "Camioneta Blindada", kind: "suv", model: "suv", price: 45000, color: 0x1a1c20, armor: 0.35 },
     { id: "super", name: "Superauto Cometa", kind: "super", model: "super", price: 95000, color: 0x00bcd4 },
     { id: "bmw", name: "BMW M5", kind: "car", model: "bmw", price: 38000, color: 0x1a1c20 },
-    { id: "r390", name: "Nissan R390 GT1", kind: "super", model: "r390", price: 130000, color: 0x1d3c8f }
+    { id: "r390", name: "Nissan R390 GT1", kind: "super", model: "r390", price: 130000, color: 0x1d3c8f },
+    { id: "gto", name: "Pontiac GTO 1965", kind: "muscle", model: "gto", price: 34000, color: 0x1f5a3a },
+    { id: "m3", name: "BMW M3", kind: "car", model: "m3", price: 42000, color: 0xd9d9d9 },
+    { id: "lb", name: "Dodge Challenger LB", kind: "muscle", model: "lb", price: 58000, color: 0xb0121b },
+    { id: "nfs", name: "Corvette Stingray", kind: "super", model: "nfs", price: 98000, color: 0xe0a800 },
+    { id: "f40", name: "Ferrari F40", kind: "super", model: "f40", price: 160000, color: 0xc4130f }
 ];
 function vehSpeed(d) { return d.kind === "car" ? carInfo(d.model).speed : CAR_KINDS[d.kind].speed; }
 const PAINTS = [0xd84e4e, 0x4185d8, 0xe5c44d, 0x42a477, 0x9c69c9, 0xf2f2f2, 0x1a1c20, 0xe58b39, 0x00bcd4, 0xb8975a];
@@ -13863,7 +14003,8 @@ function callVehicle(i) {
 // =====================================================================
 const AGENCIES = [
     { name: "AUTOS DEL MAR", b: [-280, 120, "S"], alt: [[-200, 40, "S"], [-120, 40, "N"], [-280, -120, "N"], [-200, 120, "N"], [120, 200, "S"]], tier: ["compacto", "sedan", "pickup", "muscle", "bmw"], color: 0x1f8a8a },
-    { name: "PREMIUM MOTORS", b: [200, -200, "N"], alt: [[120, -280, "N"], [280, -120, "S"]], tier: ["descapotable", "sport", "suv", "super", "r390"], color: 0x15171a }
+    { name: "PREMIUM MOTORS", b: [200, -200, "N"], alt: [[120, -280, "N"], [280, -120, "S"]], tier: ["descapotable", "sport", "suv", "super", "r390"], color: 0x15171a },
+    { name: "CLÁSICOS Y DEPORTIVOS", b: [-120, -200, "N"], alt: [[-200, -280, "N"], [40, -280, "N"], [-280, 200, "S"], [200, 120, "S"], [-40, 200, "S"]], tier: ["gto", "lb", "m3", "nfs", "f40"], color: 0x7a1414 }
 ];
 let dealerSel = null;
 function createAgencies() {
@@ -19061,6 +19202,7 @@ async function startGame(mode, code) {
     applyShadows(scene);
     mapCanvas = buildMapCanvas();
     buildViewModels();
+    applyRealGuns();
     refreshSilencer();
     for (let i = 0; i < 45; i++) spawnPedestrian(true);
 
