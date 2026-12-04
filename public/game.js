@@ -10708,6 +10708,7 @@ function buildViewModels() {
     skinM.userData.skin = true;
     const sleeveM = new THREE.MeshStandardMaterial({ color: profileShirt(), roughness: 0.9 });
     sleeveM.userData.sleeve = true;
+    sleeveM.userData.sleeve = true;
     const lensM = new THREE.MeshStandardMaterial({ color: 0x4fa3ff, metalness: 0.2, roughness: 0.05, transparent: true, opacity: 0.35 });
     const dotM = new THREE.MeshBasicMaterial({ color: 0xff2020 });
     const flashMat = new THREE.MeshBasicMaterial({ map: flashTexture(), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
@@ -10992,6 +10993,210 @@ function applyRealGuns() {
     }
 }
 
+// ---------- Manos humanas en primera persona (manos.glb, del paquete del M4) ----------
+// Brazos de verdad con dedos. Cada cuadro las manos se acomodan solas (IK) donde estaban las de cajitas:
+// la derecha en el mango del arma, la izquierda en el guardamanos; con los puños, los dedos se cierran.
+let MANOS = null;
+const MANOS_SCALE = 1.2;   // brazos un poco más largos para alcanzar el guardamanos
+const manosReady = (async () => {
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        const { GLTFLoader } = await import("three/addons/loaders/GLTFLoader.js");
+        const g = await new GLTFLoader().loadAsync("manos.glb");
+        const root = g.scene;
+        let mesh = null; const B = {};
+        root.traverse((o) => { if (o.isSkinnedMesh) mesh = o; if (o.isBone) B[o.name.replace(/_\d+$/, "")] = o; });
+        if (!mesh || !B.RightHand || !B.LeftHand) throw new Error("sin brazos");
+        mesh.frustumCulled = false;
+        root.scale.setScalar(MANOS_SCALE);
+        const rest = new Map(); root.traverse((o) => { if (o.isBone) rest.set(o, o.quaternion.clone()); });
+        MANOS = { root, mesh, B, rest, restHand: {} };
+        manosSkin();
+        root.visible = false;
+        attachManos();
+    } catch (err) { console.warn("No se pudieron cargar las manos", err); }
+})();
+// color de piel del jugador (el guante también queda como piel: manos al natural)
+function manosSkin() {
+    if (!MANOS) return;
+    const skin = new THREE.Color((profile && profile.outfit && profile.outfit.skin) || 0xd9a070);
+    for (const m of [].concat(MANOS.mesh.material)) {
+        if (/Glove/i.test(m.name)) { m.map = null; m.color.copy(skin).multiplyScalar(0.92); m.roughness = 0.62; }
+        else m.color.setRGB(Math.min(1.6, skin.r / 0.86), Math.min(1.6, skin.g / 0.66), Math.min(1.6, skin.b / 0.55));
+        m.needsUpdate = true;
+    }
+}
+function attachManos() {
+    if (!MANOS || !vmRoot || MANOS.root.parent === vmRoot) return;
+    vmRoot.add(MANOS.root);
+    MANOS.root.updateMatrixWorld(true);
+    // orientación de reposo de cada mano respecto a la cámara
+    const q = new THREE.Quaternion();
+    for (const s of ["Right", "Left"]) {
+        MANOS.restHand[s] = vmRoot.getWorldQuaternion(q).clone().invert().multiply(MANOS.B[s + "Hand"].getWorldQuaternion(new THREE.Quaternion()));
+        MANOS["restPos" + s] = vmRoot.worldToLocal(MANOS.B[s + "Hand"].getWorldPosition(new THREE.Vector3()));
+    }
+    const B = MANOS.B;
+    MANOS.reach = B.LeftArm.getWorldPosition(new THREE.Vector3()).distanceTo(B.LeftForeArm.getWorldPosition(new THREE.Vector3())) + B.LeftForeArm.getWorldPosition(new THREE.Vector3()).distanceTo(B.LeftHand.getWorldPosition(new THREE.Vector3()));
+}
+// si la mano izquierda no alcanza el guardamanos, la recorre hacia atrás sobre el arma
+function reachable(shoulderW, T, back) {
+    const lim = MANOS.reach * 0.97;
+    if (shoulderW.distanceTo(T) <= lim) return T;
+    let lo = 0, hi = 1;
+    const P = new THREE.Vector3();
+    for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; P.lerpVectors(T, back, m); if (shoulderW.distanceTo(P) > lim) lo = m; else hi = m; }
+    return P.lerpVectors(T, back, hi);
+}
+const _mq1 = new THREE.Quaternion(), _mq2 = new THREE.Quaternion(), _mq3 = new THREE.Quaternion();
+const _mv1 = new THREE.Vector3(), _mv2 = new THREE.Vector3(), _mv3 = new THREE.Vector3(), _mv4 = new THREE.Vector3(), _mv5 = new THREE.Vector3();
+// girar un hueso con una rotación en coordenadas del mundo
+function boneWorldRot(b, dq) {
+    b.parent.getWorldQuaternion(_mq1);
+    b.getWorldQuaternion(_mq2);
+    b.quaternion.copy(_mq1.invert().multiply(dq).multiply(_mq2));
+    b.updateMatrixWorld(true);
+}
+// brazo de dos huesos: que la muñeca llegue a T (el codo se dobla hacia donde ya se doblaba)
+function armIK(up, fo, ha, T) {
+    const S = up.getWorldPosition(_mv1), E = fo.getWorldPosition(_mv2), W = ha.getWorldPosition(_mv3);
+    const a = S.distanceTo(E), b = E.distanceTo(W), d = THREE.MathUtils.clamp(S.distanceTo(T), Math.abs(a - b) + 1e-4, a + b - 1e-4);
+    const want = Math.acos(THREE.MathUtils.clamp((a * a + b * b - d * d) / (2 * a * b), -1, 1));
+    const v1 = _mv4.subVectors(S, E).normalize(), v2 = _mv5.subVectors(W, E).normalize();
+    const cur = Math.acos(THREE.MathUtils.clamp(v1.dot(v2), -1, 1));
+    const axis = new THREE.Vector3().crossVectors(v1, v2);
+    if (axis.lengthSq() > 1e-10) { axis.normalize(); boneWorldRot(fo, _mq3.setFromAxisAngle(axis, want - cur)); }
+    const W2 = ha.getWorldPosition(_mv3), S2 = up.getWorldPosition(_mv1);
+    boneWorldRot(up, _mq3.setFromUnitVectors(_mv4.subVectors(W2, S2).normalize(), _mv5.subVectors(T, S2).normalize()));
+}
+function handWorldQuat(ha, q) {
+    ha.parent.getWorldQuaternion(_mq1);
+    ha.quaternion.copy(_mq1.invert().multiply(q));
+    ha.updateMatrixWorld(true);
+}
+// cerrar los dedos (puño): cada falange se dobla hacia la palma, como ya venían dobladas
+function curlFingers(side, k) {
+    const B = MANOS.B;
+    for (const f of ["Index", "Middle", "Ring", "Pinky", "Thumb"]) {
+        for (let j = 1; j <= 3; j++) {
+            const b0 = B[side + "Hand" + f + j], b1 = B[side + "Hand" + f + (j + 1)];
+            if (!b0 || !b1) continue;
+            const ax = fingerAxis(side, f);
+            const ang = (f === "Thumb" ? (j === 1 ? 0.2 : 0.55) : (j === 1 ? 1.25 : 1.35)) * k;
+            // ángulo que falta: cuánto ya está doblada respecto a la anterior
+            const pb = j === 1 ? B[side + "Hand"] : B[side + "Hand" + f + (j - 1)];
+            const dp = b0.getWorldPosition(new THREE.Vector3()).sub(pb.getWorldPosition(new THREE.Vector3())).normalize();
+            const dc = b1.getWorldPosition(new THREE.Vector3()).sub(b0.getWorldPosition(new THREE.Vector3())).normalize();
+            const cur = Math.atan2(new THREE.Vector3().crossVectors(dp, dc).dot(ax), dp.dot(dc));
+            boneWorldRot(b0, _mq3.setFromAxisAngle(ax, ang - (f === "Thumb" && j === 1 ? ang : cur)));
+        }
+    }
+}
+// eje de doblez de cada dedo (de la pose de reposo, en el espacio de la mano)
+function fingerAxis(side, f) {
+    const key = side + f, B = MANOS.B, hq = B[side + "Hand"].getWorldQuaternion(new THREE.Quaternion());
+    if (!MANOS.ax) MANOS.ax = {};
+    if (!MANOS.ax[key]) {
+        const p = (n) => B[side + "Hand" + f + n].getWorldPosition(new THREE.Vector3());
+        const d1 = p(2).sub(p(1)).normalize(), d2 = p(3).sub(p(2)).normalize();
+        let a = new THREE.Vector3().crossVectors(d1, d2);
+        if (a.lengthSq() < 1e-6) { a = B[side + "HandPinky1"].getWorldPosition(new THREE.Vector3()).sub(B[side + "HandIndex1"].getWorldPosition(new THREE.Vector3())); if (side === "Left") a.negate(); }
+        a.normalize();
+        MANOS.ax[key] = a.applyQuaternion(hq.clone().invert());   // guardado en el espacio de la mano
+    }
+    return MANOS.ax[key].clone().applyQuaternion(hq).normalize();
+}
+// marco de la mano en reposo: dedo medio hacia adelante y dorso de la mano
+function handFrame(side) {
+    const B = MANOS.B, hq = B[side + "Hand"].getWorldQuaternion(new THREE.Quaternion());
+    const f = B[side + "HandMiddle1"].getWorldPosition(new THREE.Vector3()).sub(B[side + "Hand"].getWorldPosition(new THREE.Vector3())).normalize();
+    const a = fingerAxis(side, "Middle");
+    const back = new THREE.Vector3().crossVectors(f, a).normalize();
+    return { f, back, hq };
+}
+function basisQuat(f, u) {
+    const z = f.clone().negate().normalize(), x = new THREE.Vector3().crossVectors(u, z).normalize(), y = new THREE.Vector3().crossVectors(z, x);
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+}
+// los puntos de las manos de cajitas de cada arma (ahí van las de verdad) y esconder las de cajitas
+function manosAnchors(gr) {
+    const U = gr.userData;
+    if (U.manos) return U.manos;
+    const isHand = (o) => o.material && (o.material.userData.skin || o.material.userData.sleeve);
+    const avg = (list) => { const v = new THREE.Vector3(); for (const m of list) v.add(m.position); return v.multiplyScalar(1 / Math.max(1, list.length)); };
+    const rh = gr.children.filter((c) => isHand(c) && c.material.userData.skin);
+    const lh = U.lh ? U.lh.children.filter((c) => isHand(c) && c.material.userData.skin) : [];
+    const R = new THREE.Object3D(); R.position.copy(avg(rh)); gr.add(R);
+    let L = null;
+    if (lh.length) { L = new THREE.Object3D(); L.position.copy(avg(lh)); U.lh.add(L); }
+    U.manos = { R, L, hide: gr.children.filter(isHand).concat(U.lh ? U.lh.children.filter(isHand) : []) };
+    return U.manos;
+}
+function updateManos() {
+    if (!MANOS) return;
+    attachManos();
+    const root = MANOS.root, B = MANOS.B;
+    const gr = equipped && viewModels[equipped] && viewModels[equipped].visible ? viewModels[equipped] : null;
+    const fistOn = !!(fists && fists.visible);
+    // las de cajitas se ven solo si no hay manos de verdad
+    for (const k in viewModels) { const A = viewModels[k].userData.manos; if (A) for (const m of A.hide) m.visible = false; }
+    if (fists) for (const arm of fists.children) for (const m of arm.children) m.visible = !fistOn;
+    if (!gr && !fistOn) { root.visible = false; return; }
+    root.visible = true;
+    for (const [b, q] of MANOS.rest) b.quaternion.copy(q);
+    // mover los brazos completos para que la mano derecha quede en su lugar (los hombros siguen al arma)
+    if (gr) {
+        const A = manosAnchors(gr);
+        gr.updateMatrixWorld(true);
+        root.position.copy(vmRoot.worldToLocal(A.R.getWorldPosition(new THREE.Vector3()))).sub(MANOS.restPosRight);
+    } else {
+        // puños: hombros parejos (giro el torso del brazo) y detrás de los puños
+        root.position.set(0, 0, 0); root.updateMatrixWorld(true);
+        const loc = (o) => vmRoot.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
+        const v = loc(B.LeftArm).sub(loc(B.RightArm));
+        const ang = Math.atan2(-v.z, -v.x);   // cuánto está girado el par de hombros
+        boneWorldRot(B.RightArm.parent, _mq3.setFromAxisAngle(new THREE.Vector3(0, 1, 0).applyQuaternion(vmRoot.getWorldQuaternion(new THREE.Quaternion())), ang));
+        const sh = loc(B.LeftArm).add(loc(B.RightArm)).multiplyScalar(0.5);
+        root.position.set(0, -0.32, -0.12).sub(sh);   // hombros fijos abajo y atrás de la cámara (el brazo no tapa la vista al pegar)
+    }
+    root.updateMatrixWorld(true);
+    vmRoot.getWorldQuaternion(_mq2);
+    const vq = _mq2.clone();
+    if (gr) {
+        const A = manosAnchors(gr);
+        for (const m of A.hide) m.visible = false;
+        gr.updateMatrixWorld(true);
+        const gq = gr.getWorldQuaternion(new THREE.Quaternion());
+        const rel = vq.clone().invert().multiply(gq);   // giro del arma respecto a la cámara (retroceso, inclinación)
+        armIK(B.RightArm, B.RightForeArm, B.RightHand, A.R.getWorldPosition(new THREE.Vector3()));
+        handWorldQuat(B.RightHand, vq.clone().multiply(rel).multiply(MANOS.restHand.Right));
+        if (A.L) {
+            const T = reachable(B.LeftArm.getWorldPosition(new THREE.Vector3()), A.L.getWorldPosition(new THREE.Vector3()), A.R.getWorldPosition(new THREE.Vector3()));
+            armIK(B.LeftArm, B.LeftForeArm, B.LeftHand, T);
+            handWorldQuat(B.LeftHand, vq.clone().multiply(rel).multiply(MANOS.restHand.Left));
+        } else {
+            // armas de una mano: la izquierda abajo, fuera de la vista
+            armIK(B.LeftArm, B.LeftForeArm, B.LeftHand, vmRoot.localToWorld(new THREE.Vector3(-0.35, -0.65, -0.1)));
+        }
+    } else {
+        // puños
+        for (const arm of fists.children) {
+            const s = arm.userData.side > 0 ? "Right" : "Left";
+            arm.updateMatrixWorld(true);
+            const aq = arm.getWorldQuaternion(new THREE.Quaternion());
+            armIK(B[s + "Arm"], B[s + "ForeArm"], B[s + "Hand"], arm.localToWorld(new THREE.Vector3(0, 0.075, 0.0)));
+            // nudillos hacia adelante (-Z del brazo) y el dorso hacia arriba, un poco hacia afuera
+            const fr = handFrame(s);
+            const fw = new THREE.Vector3(0, 0, -1).applyQuaternion(aq), up = new THREE.Vector3(arm.userData.side * 0.35, 1, 0).normalize().applyQuaternion(aq);
+            const Rot = basisQuat(fw, up).multiply(basisQuat(fr.f, fr.back).invert());
+            handWorldQuat(B[s + "Hand"], Rot.multiply(fr.hq));
+            curlFingers(s, 1);
+        }
+    }
+}
+// orientación de la mano cerrada respecto al brazo de cajitas (nudillos hacia adelante)
+const MANOS_FIST_Q = { Right: new THREE.Quaternion(), Left: new THREE.Quaternion() };
+
 // Cómo patea cada arma: retroceso del modelo, cuánto sube y se mueve la mira, sacudida
 const WFX = {
     pistol:  { kick: 1.0, rot: 0.16, up: 0.020, side: 0.006, keep: 0.25, shake: 0.03 },
@@ -11018,6 +11223,10 @@ function reloadSfx(u) {
 }
 
 function updateViewModel(dt) {
+    updateViewModelInner(dt);
+    updateManos();
+}
+function updateViewModelInner(dt) {
     updateFists(dt);
     updateMeleeVM(dt);
     for (const k in viewModels) viewModels[k].visible = (k === equipped) && !dead && !inCar() && !handsBusy() && !(k === "sniper" && adsT > 0.85);
